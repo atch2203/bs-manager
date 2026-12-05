@@ -1,0 +1,66 @@
+import { MSModelType } from "shared/models/models/model-saber.model";
+
+export const SYNC_MANIFEST_SCHEMA_VERSION = 1;
+
+export interface ManifestFileEntry {
+    sha256: string;
+    size: number;
+}
+
+export interface ManifestGame {
+    version: string;
+    store: "steam" | "oculus";
+    steamManifest?: string;
+    oculusBinaryId?: string;
+}
+
+export interface ManifestMod {
+    modId: number;
+    versionId: number;
+    name: string;
+    version: string;
+}
+
+export interface ManifestMap {
+    hash: string;
+    /** Folder name directly under Beat Saber_Data/CustomLevels */
+    folder: string;
+}
+
+export interface ManifestModel {
+    type: MSModelType;
+    /** ModelSaber md5 hash */
+    hash: string;
+    /** Manifest path of the model file */
+    file: string;
+}
+
+export interface SyncManifest {
+    schemaVersion: typeof SYNC_MANIFEST_SCHEMA_VERSION;
+    instanceId: string;
+    name: string;
+    revision: string;
+    parentRevision: string | null;
+    createdAt: string;
+    createdBy: string;
+    game: ManifestGame;
+    mods: ManifestMod[];
+    maps: ManifestMap[];
+    models: ManifestModel[];
+    /** Uploaded files, keyed by manifest path (forward slashes) */
+    files: Record<string, ManifestFileEntry>;
+}
+
+export type ManifestContent = Pick<SyncManifest, "mods" | "maps" | "models" | "files">;
+
+export interface InstanceIndexEntry {
+    instanceId: string;
+    name: string;
+    gameVersion: string;
+    revision: string;
+    updatedAt: string;
+}
+
+export type InstanceIndex = Record<string, InstanceIndexEntry>;
+
+export type SyncStatus = "in-sync" | "local-changed" | "remote-changed" | "conflict" | "remote-syncing";
