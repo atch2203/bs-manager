@@ -1,0 +1,82 @@
+import crypto from "crypto";
+import { Observable } from "rxjs";
+import { Progression } from "main/helpers/fs.helpers";
+import { classifyInstance, FetchableResolvers } from "./content-classifier";
+import { HashCache, scanInstance } from "./instance-scanner";
+import { ManifestGame, SYNC_MANIFEST_SCHEMA_VERSION, SyncManifest } from "./sync-manifest.model";
+import { SyncStore } from "./sync-store.interface";
+
+export interface PushArgs {
+    store: SyncStore;
+    root: string;
+    instance: { instanceId: string; name: string };
+    game: ManifestGame;
+    resolvers: FetchableResolvers;
+    /** Remote manifest this push replaces (null for the first push). */
+    previous: SyncManifest | null;
+    machineId: string;
+    extraExcludes: string[];
+    cache?: HashCache;
+}
+
+/**
+ * Push order (commit point = manifest write):
+ * archive displaced remote files -> upload new/changed files -> manifest -> index -> README.
+ */
+export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
+    return new Observable<Progression<SyncManifest>>(subscriber => {
+        (async () => {
+            const { store, instance, previous } = args;
+
+            const scanned = await scanInstance(args.root, { extraExcludes: args.extraExcludes, cache: args.cache });
+            const content = await classifyInstance(scanned, args.resolvers);
+            const absByPath = new Map(scanned.map(f => [f.path, f.absPath]));
+
+            const manifest: SyncManifest = {
+                schemaVersion: SYNC_MANIFEST_SCHEMA_VERSION,
+                instanceId: instance.instanceId,
+                name: instance.name,
+                revision: crypto.randomUUID(),
+                parentRevision: previous?.revision ?? null,
+                createdAt: new Date().toISOString(),
+                createdBy: args.machineId,
+                game: args.game,
+                ...content,
+            };
+
+            if (previous) {
+                const displaced = Object.entries(previous.files)
+                    .filter(([p, entry]) => manifest.files[p]?.sha256 !== entry.sha256)
+                    .map(([p]) => p);
+                await store.archiveToHistory(instance.instanceId, previous.revision, displaced, previous);
+            }
+
+            const toUpload: string[] = [];
+            for (const [p, entry] of Object.entries(manifest.files)) {
+                if (!(await store.hasFile(instance.instanceId, p, entry))) {
+                    toUpload.push(p);
+                }
+            }
+
+            const total = toUpload.length + 1;
+            subscriber.next({ current: 0, total });
+            for (const [i, p] of toUpload.entries()) {
+                await store.writeFile(instance.instanceId, p, absByPath.get(p));
+                subscriber.next({ current: i + 1, total });
+            }
+
+            await store.writeManifest(manifest);
+            await store.writeIndexEntry({
+                instanceId: instance.instanceId,
+                name: instance.name,
+                gameVersion: args.game.version,
+                revision: manifest.revision,
+                updatedAt: manifest.createdAt,
+            });
+            await store.ensureReadme(instance.instanceId);
+
+            subscriber.next({ current: total, total, data: manifest });
+            subscriber.complete();
+        })().catch(e => subscriber.error(e));
+    });
+}

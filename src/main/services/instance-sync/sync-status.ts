@@ -19,9 +19,9 @@ export function computeSyncStatus(args: {
     remoteRevision: string | null;
     conflictCopies: string[];
 }): SyncStatus {
-    let {localFingerprint, state, remoteRevision, conflictCopies} = args;
-    let localChanged = (state === null && localFingerprint !== null) || (state !== null && localFingerprint !== state.lastSyncedFingerprint);
-    let remoteChanged = (state === null && remoteRevision !== null) || (state !== null && remoteRevision !== state.lastSyncedRevision);
+    const {localFingerprint, state, remoteRevision, conflictCopies} = args;
+    const localChanged = (state === null && localFingerprint !== null) || (state !== null && localFingerprint !== state.lastSyncedFingerprint);
+    const remoteChanged = (state === null && remoteRevision !== null) || (state !== null && remoteRevision !== state.lastSyncedRevision);
     if((localChanged && remoteChanged) || conflictCopies.length > 0){
         return "conflict"
     }
