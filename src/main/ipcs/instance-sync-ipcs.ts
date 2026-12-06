@@ -35,3 +35,15 @@ ipc.on("sync-pull", (version, reply) => {
 ipc.on("sync-resolve-conflict", (args, reply) => {
     reply(getInstanceSyncService().resolveConflict(args.version, args.keep));
 });
+
+ipc.on("sync-get-launch-mode", (version, reply) => {
+    reply(from(getInstanceSyncService().getLaunchMode(version)));
+});
+
+ipc.on("sync-set-launch-mode", (args, reply) => {
+    reply(from(getInstanceSyncService().setLaunchMode(args.version, args.mode)));
+});
+
+ipc.on("sync-describe-conflict", (version, reply) => {
+    reply(from(getInstanceSyncService().describeConflict(version)));
+});

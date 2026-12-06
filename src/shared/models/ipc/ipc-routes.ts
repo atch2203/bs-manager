@@ -22,7 +22,8 @@ import { BbmFullMod, BbmModVersion, ExternalMod } from "../mods/mod.interface";
 import { OculusDownloadInfo } from "main/services/bs-version-download/bs-oculus-downloader.service";
 import { UpdateInfo } from "electron-updater";
 import { VrRuntime } from "shared/models/vr-runtime.model";
-import type { InstanceIndexEntry, SyncManifest, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
+import type { InstanceIndexEntry, LaunchSyncMode, SyncManifest, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
+import type { ConflictReport } from "main/services/instance-sync/conflict-report";
 import type { PullOutcome } from "main/services/instance-sync/instance-sync.service";
 
 export type IpcReplier<T> = (data: Observable<T>) => void;
@@ -184,6 +185,9 @@ export interface IpcChannelMapping {
     "sync-push": { request: BSVersion, response: Progression<SyncManifest> };
     "sync-pull": { request: BSVersion, response: Progression<PullOutcome> };
     "sync-resolve-conflict": { request: { version: BSVersion; keep: "local" | "remote" }, response: Progression<unknown> };
+    "sync-get-launch-mode": { request: BSVersion, response: LaunchSyncMode | null };
+    "sync-set-launch-mode": { request: { version: BSVersion; mode: LaunchSyncMode }, response: void };
+    "sync-describe-conflict": { request: BSVersion, response: ConflictReport };
 
     /* ** OTHERS (if your IPC channel is not in a "-ipcs" file, put it here) ** */
     "shortcut-launch-options": { request: void, response: LaunchOption };
