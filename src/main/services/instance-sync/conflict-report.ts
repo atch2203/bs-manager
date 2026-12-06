@@ -19,6 +19,13 @@ export interface ConflictReport {
     both: ConflictItem[];
     localOnly: ConflictItem[];
     remoteOnly: ConflictItem[];
+    /** When the synced copy was last pushed, and whether it was by this PC. */
+    remoteChangedAt?: string;
+    remoteChangedByThisPc?: boolean;
+    /** When this PC last synced. */
+    localLastSyncedAt?: string;
+    /** Conflict copies left by the sync client (file names). */
+    conflictCopies?: string[];
 }
 
 /** One comparable entry: `value` decides equality, `detail` is shown to the user. */

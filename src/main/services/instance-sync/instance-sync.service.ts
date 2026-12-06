@@ -12,7 +12,7 @@ import { findNotReady, PullPorts, PullResult, recoverInterruptedPull, runPull } 
 import { runPush } from "./push-executor";
 import { RemoteStillSyncingError } from "./sync-errors";
 import { buildConflictReport, ConflictReport } from "./conflict-report";
-import { InstanceIndexEntry, LaunchSyncMode, ManifestGame, SyncManifest, SyncStatus } from "./sync-manifest.model";
+import { InstanceIndexEntry, LaunchSyncMode, ManifestGame, SyncInfo, SyncManifest, SyncStatus } from "./sync-manifest.model";
 import { CONTENT_ROOTS, isContentPath } from "./sync-scope";
 import { InstanceSyncState, SyncStateRepository } from "./sync-state.repository";
 import { computeSyncStatus, fingerprint } from "./sync-status";
@@ -153,7 +153,7 @@ export class InstanceSyncService {
     }
 
     private markSynced(state: InstanceSyncState, revision: string, files: ScannedFile[], missingUpstream = state.missingUpstream): void {
-        this.deps.state.save({ ...state, lastSyncedRevision: revision, lastSyncedFingerprint: fingerprint(files), missingUpstream });
+        this.deps.state.save({ ...state, lastSyncedRevision: revision, lastSyncedFingerprint: fingerprint(files), missingUpstream, lastSyncedAt: new Date().toISOString() });
     }
 
     private backupRoot(instanceId: string): string {
@@ -251,8 +251,8 @@ export class InstanceSyncService {
         return remote;
     }
 
-    private freshState(instanceId: string, storeTarget: string): InstanceSyncState {
-        return { instanceId, storeKind: "folder", storeTarget, lastSyncedRevision: null, lastSyncedFingerprint: null, extraExcludes: [] };
+    private freshState(instanceId: string, storeTarget: string, name?: string): InstanceSyncState {
+        return { instanceId, storeKind: "folder", storeTarget, lastSyncedRevision: null, lastSyncedFingerprint: null, extraExcludes: [], name };
     }
 
     /** Clone a folder for `remote`, pull into it, and only then point the instance link at it. */
@@ -271,7 +271,7 @@ export class InstanceSyncService {
             this.assertSyncable(version);
             const instanceId = crypto.randomUUID();
             await this.deps.versions.setVersionSyncInstanceId(version, instanceId);
-            this.deps.state.save(this.freshState(instanceId, opts.storeTarget));
+            this.deps.state.save(this.freshState(instanceId, opts.storeTarget, opts.name));
             return this.pushLinked(version, await this.linked(version), opts.name, null, subscriber);
         });
     }
@@ -280,7 +280,7 @@ export class InstanceSyncService {
         this.assertSyncable(version);
         const remote = await this.requireRemote(this.deps.createStore(opts.storeTarget), opts.instanceId);
         await this.deps.versions.setVersionSyncInstanceId(version, opts.instanceId);
-        const state = this.freshState(opts.instanceId, opts.storeTarget);
+        const state = this.freshState(opts.instanceId, opts.storeTarget, remote.name);
         this.deps.state.save(state);
 
         // Same content on both sides: start in sync instead of asking which side to keep
@@ -297,7 +297,7 @@ export class InstanceSyncService {
         return asProgress(async subscriber => {
             const store = this.deps.createStore(opts.storeTarget);
             const remote = await this.requireRemote(store, opts.instanceId);
-            const state = this.freshState(opts.instanceId, opts.storeTarget);
+            const state = this.freshState(opts.instanceId, opts.storeTarget, remote.name);
             const outcome = await this.pullIntoNewFolder(remote, state, store, subscriber);
             await this.deps.versions.setVersionSyncInstanceId(outcome.version, opts.instanceId);
             if (!this.deps.state.get(opts.instanceId)) { this.deps.state.save(state); }
@@ -424,6 +424,36 @@ export class InstanceSyncService {
         this.deps.state.save({ ...link.state, launchMode: mode });
     }
 
+    /** Everything the version page shows about sync; never throws for an unreachable sync folder. */
+    public async getSyncInfo(version: BSVersion): Promise<SyncInfo> {
+        const instanceId = (await this.deps.versions.getAllVersionMetadata(version))?.syncInstanceId;
+        const state = instanceId ? this.deps.state.get(instanceId) : null;
+        if (!state) {
+            return { linked: false };
+        }
+        const info: SyncInfo = {
+            linked: true,
+            status: null,
+            name: state.name,
+            storeTarget: state.storeTarget,
+            launchMode: state.launchMode ?? "ask",
+            lastSyncedAt: state.lastSyncedAt,
+        };
+        try {
+            info.status = await this.getStatus(version);
+        } catch (e) {
+            info.errorCode = (e as CustomError)?.code ?? "unknown";
+        }
+        return info;
+    }
+
+    /** Point this PC at another copy of the same instance (e.g. the sync client's folder moved). */
+    public async setStoreTarget(version: BSVersion, storeTarget: string): Promise<void> {
+        const link = await this.linked(version);
+        await this.requireRemote(this.deps.createStore(storeTarget), link.instanceId);
+        this.deps.state.save({ ...link.state, storeTarget });
+    }
+
     /** Information-only list of what differs, relative to the last revision both sides agreed on. */
     public async describeConflict(version: BSVersion): Promise<ConflictReport> {
         const link = await this.linked(version);
@@ -434,7 +464,14 @@ export class InstanceSyncService {
             base = lastSynced === remote.revision ? remote : await link.store.readHistoryManifest(link.instanceId, lastSynced).catch((): null => null);
         }
         const local = await classifyInstance(await this.scan(link.root, link.state), this.deps.createResolvers(version, link.root));
-        return buildConflictReport(base, local, remote);
+        const copies = await link.store.findConflictCopies(link.instanceId).catch((): string[] => []);
+        return {
+            ...buildConflictReport(base, local, remote),
+            remoteChangedAt: remote.createdAt,
+            remoteChangedByThisPc: remote.createdBy === this.deps.state.machineId(),
+            localLastSyncedAt: link.state.lastSyncedAt,
+            conflictCopies: copies.map(c => path.basename(c)),
+        };
     }
 
     public resolveConflict(version: BSVersion, keep: "local" | "remote"): Observable<Progression<unknown>> {

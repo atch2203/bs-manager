@@ -12,7 +12,11 @@ export interface InstanceSyncState {
     /** Absent means "ask". */
     launchMode?: LaunchSyncMode;
     /** Items of the last pulled revision that upstream no longer had; kept in the manifest on push. */
-    missingUpstream?: { kind: "map" | "model" | "mod"; id: string }[];
+    missingUpstream?: { kind: "map" | "model" | "mod"; id: string; label?: string }[];
+    /** ISO time of the last successful push or pull on this PC. */
+    lastSyncedAt?: string;
+    /** Instance name, for display. */
+    name?: string;
 }
 
 interface ConfigStore {

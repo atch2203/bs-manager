@@ -22,7 +22,7 @@ import { BbmFullMod, BbmModVersion, ExternalMod } from "../mods/mod.interface";
 import { OculusDownloadInfo } from "main/services/bs-version-download/bs-oculus-downloader.service";
 import { UpdateInfo } from "electron-updater";
 import { VrRuntime } from "shared/models/vr-runtime.model";
-import type { InstanceIndexEntry, LaunchSyncMode, SyncManifest, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
+import type { InstanceIndexEntry, LaunchSyncMode, SyncInfo, SyncManifest, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
 import type { ConflictReport } from "main/services/instance-sync/conflict-report";
 import type { PullOutcome } from "main/services/instance-sync/instance-sync.service";
 
@@ -189,6 +189,8 @@ export interface IpcChannelMapping {
     "sync-set-launch-mode": { request: { version: BSVersion; mode: LaunchSyncMode }, response: void };
     "sync-describe-conflict": { request: BSVersion, response: ConflictReport };
     "sync-unlink": { request: BSVersion, response: void };
+    "sync-get-info": { request: BSVersion, response: SyncInfo };
+    "sync-set-store-target": { request: { version: BSVersion; storeTarget: string }, response: void };
 
     /* ** OTHERS (if your IPC channel is not in a "-ipcs" file, put it here) ** */
     "shortcut-launch-options": { request: void, response: LaunchOption };

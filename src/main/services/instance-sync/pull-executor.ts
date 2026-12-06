@@ -27,7 +27,7 @@ export interface PullPorts {
 
 export interface PullResult {
     manifest: SyncManifest;
-    missingUpstream: { kind: "map" | "model" | "mod"; id: string }[];
+    missingUpstream: { kind: "map" | "model" | "mod"; id: string; label: string }[];
 }
 
 export { RemoteStillSyncingError } from "./sync-errors";
@@ -182,7 +182,7 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
                 tick();
                 if (plan.installMods.length) {
                     const failed = await ports.installMods(plan.installMods);
-                    failed.forEach(m => missingUpstream.push({ kind: "mod", id: String(m.versionId) }));
+                    failed.forEach(m => missingUpstream.push({ kind: "mod", id: String(m.versionId), label: m.name ? `${m.name} ${m.version}` : String(m.versionId) }));
                 }
                 tick();
                 if (plan.uninstallModIds.length || plan.installMods.length) { await ports.runIpa(); }
@@ -207,13 +207,13 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
                     if (written) {
                         await backup.markCreated(written);
                     } else {
-                        missingUpstream.push({ kind: "map", id: map.hash });
+                        missingUpstream.push({ kind: "map", id: map.hash, label: map.folder });
                     }
                     tick();
                 }
                 for (const model of plan.downloadModels) {
                     await backup.track(model.file);
-                    if (!(await ports.downloadModel(model))) { missingUpstream.push({ kind: "model", id: model.hash }); }
+                    if (!(await ports.downloadModel(model))) { missingUpstream.push({ kind: "model", id: model.hash, label: model.file }); }
                     tick();
                 }
             } catch (e) {

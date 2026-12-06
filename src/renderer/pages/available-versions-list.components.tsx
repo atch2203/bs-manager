@@ -12,6 +12,8 @@ import { BsDownloaderService } from "renderer/services/bs-version-download/bs-do
 import { logRenderError } from "renderer";
 import { ModalService } from "renderer/services/modale.service";
 import { ModsVersionCompareModal } from "renderer/components/modal/modal-types/mods/mods-version-compare-modal.component";
+import { InstanceSyncService } from "renderer/services/instance-sync.service";
+import { useNavigate } from "react-router-dom";
 
 export const AvailableVersionsContext = createContext<{
     startDownload: (version: BSVersion) => void;
@@ -24,6 +26,8 @@ export function AvailableVersionsList() {
     const bsDownloader = useService(BsDownloaderService);
     const versionManager = useService(BSVersionManagerService);
     const modals = useService(ModalService);
+    const instanceSync = useService(InstanceSyncService);
+    const navigate = useNavigate();
 
     const downloading = useObservable(() => bsDownloader.busy$, bsDownloader.busy);
     const t = useTranslation();
@@ -31,6 +35,14 @@ export function AvailableVersionsList() {
     const startDownload = useCallback((version: BSVersion) => {
         return bsDownloader.downloadVersion(version).catch(logRenderError);
     }, [bsDownloader]);
+
+    const joinFromSyncFolder = async () => {
+        const created = await instanceSync.joinFromSyncFolder();
+        if (created) {
+            await versionManager.askInstalledVersions();
+            navigate(`/bs-version/${created.BSVersion}`, { state: created });
+        }
+    };
 
     const importVersion = () => {
         return lastValueFrom(versionManager.importVersion()).catch(() => {});
@@ -69,6 +81,7 @@ export function AvailableVersionsList() {
                 items={[
                     { icon: "sync", text: "pages.available-versions.dropdown.refresh", onClick: refreshVersions },
                     { icon: "download", text: "pages.available-versions.dropdown.import-version", onClick: importVersion },
+                    { icon: "sync", text: "pages.available-versions.dropdown.from-sync-folder", onClick: joinFromSyncFolder },
                 ]}
             />
         </div>

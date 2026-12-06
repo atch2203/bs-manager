@@ -69,3 +69,17 @@ export type SyncStatus = "in-sync" | "local-changed" | "remote-changed" | "confl
 
 /** What happens around a launch from the BS Manager window. */
 export type LaunchSyncMode = "ask" | "auto" | "off";
+
+/** What the version page needs to know about a version's sync link. */
+export type SyncInfo =
+    | { linked: false }
+    | {
+          linked: true;
+          /** null when the status could not be read (see errorCode). */
+          status: SyncStatus | null;
+          errorCode?: string;
+          name?: string;
+          storeTarget: string;
+          launchMode: LaunchSyncMode;
+          lastSyncedAt?: string;
+      };

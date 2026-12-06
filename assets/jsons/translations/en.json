@@ -206,6 +206,7 @@
                 "sync-setup": "Sync instance…",
             "sync-settings": "Sync settings…",
             "sync-unlink": "Stop syncing",
+            "sync-unavailable": "Sync folder not found…",
                 "sync-push": {
                     "in-sync": "Push (in sync)",
                     "local-changed": "Push (local changes)",
@@ -228,7 +229,8 @@
             "view-mods": "View mods",
             "dropdown": {
                 "refresh": "Refresh versions",
-                "import-version": "Import a version"
+                "import-version": "Import a version",
+                "from-sync-folder": "From sync folder…"
             },
             "recommended": "recommended",
             "recommended-tooltip": "Most modable version"
@@ -393,6 +395,22 @@
     },
     "notifications": {
         "instance-sync": {
+                "sync-store-unavailable": {
+                    "title": "Sync folder not found",
+                    "msg": "The sync folder (or this instance in it) is missing. Plug in the drive or start your sync client, or change the folder in Sync settings."
+                },
+                "sync-remote-missing": {
+                    "title": "Instance not in this folder",
+                    "msg": "This sync folder does not contain that instance."
+                },
+                "sync-unsupported-version": {
+                    "title": "Cannot sync this version",
+                    "msg": "Steam and Oculus store installs cannot be synced. Clone the version first and sync the clone."
+                },
+                "sync-not-linked": {
+                    "title": "Not synced",
+                    "msg": "This version is not linked to a sync instance."
+                },
                 "unlinked": {
                     "title": "Stopped syncing",
                     "msg": "This version is no longer synced on this PC. The sync folder was not changed."
@@ -855,6 +873,18 @@
                     "title": "Sync settings",
                     "launch-mode": "When launching from BS Manager",
                     "save": "Save",
+                    "status-label": "Status:",
+                    "last-synced": "Last synced on this PC:",
+                    "never": "never",
+                    "folder": "Sync folder",
+                    "change-folder": "Change folder",
+                    "status": {
+                        "in-sync": "In sync",
+                        "local-changed": "Changes on this PC not pushed yet",
+                        "remote-changed": "Newer copy in the sync folder",
+                        "conflict": "Conflict: changed on both sides",
+                        "remote-syncing": "Sync folder is still syncing"
+                    },
                     "modes": {
                         "ask": {
                             "title": "Ask",
@@ -877,6 +907,10 @@
                 "keep-local": "Keep this PC's",
                 "keep-remote": "Keep synced",
                     "launch-anyway": "Launch without syncing",
+                    "remote-changed-other": "The synced copy was last pushed from another PC on {date}.",
+                    "remote-changed-here": "The synced copy was last pushed from this PC on {date}.",
+                    "local-synced": "This PC last synced on {date}.",
+                    "copies": "Your sync client also left conflict copies: {files}",
                     "no-base": "No common sync point found: showing everything that differs.",
                     "both": "Changed on both PCs",
                     "differs": "Differs",
@@ -893,7 +927,8 @@
                 "existing-title": "Instances in this folder",
                 "no-instances": "No instances in this folder yet.",
                 "link": "Link here",
-                "pull-new": "Download as new version"
+                "pull-new": "Download as new version",
+                "join-title": "Add from sync folder"
             }
         },
         "misc": {

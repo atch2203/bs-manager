@@ -51,6 +51,15 @@ export const SyncConflictModal: ModalComponent<SyncConflictChoice, SyncConflictD
             <h1 className="text-3xl uppercase tracking-wide w-full text-center">{t("modals.instance-sync.conflict.title")}</h1>
             <p className="mt-3">{t("modals.instance-sync.conflict.description", { version: label })}</p>
 
+            {report?.remoteChangedAt && (
+                <p className="mt-2 text-sm opacity-80">
+                    {t(report.remoteChangedByThisPc ? "modals.instance-sync.conflict.remote-changed-here" : "modals.instance-sync.conflict.remote-changed-other", { date: new Date(report.remoteChangedAt).toLocaleString() })}
+                    {report.localLastSyncedAt && ` ${t("modals.instance-sync.conflict.local-synced", { date: new Date(report.localLastSyncedAt).toLocaleString() })}`}
+                </p>
+            )}
+            {!!report?.conflictCopies?.length && (
+                <p className="mt-2 text-sm">{t("modals.instance-sync.conflict.copies", { files: report.conflictCopies.join(", ") })}</p>
+            )}
             {report && (
                 <div className="mt-2 max-h-64 overflow-y-auto rounded-md bg-light-main-color-1 dark:bg-main-color-1 px-3 pb-2">
                     {!report.hasBase && <p className="pt-2 text-sm opacity-80">{t("modals.instance-sync.conflict.no-base")}</p>}

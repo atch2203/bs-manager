@@ -8,7 +8,7 @@ import { UnlinkSyncModal } from "renderer/components/modal/modal-types/instance-
 import { SyncSetupModal, SyncSetupResult } from "renderer/components/modal/modal-types/instance-sync/sync-setup-modal.component";
 import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
-import type { LaunchSyncMode, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
+import type { LaunchSyncMode, SyncInfo, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
 import type { ConflictReport } from "main/services/instance-sync/conflict-report";
 import { IpcService } from "./ipc.service";
 import { ModalExitCode, ModalService } from "./modale.service";
@@ -65,6 +65,10 @@ export class InstanceSyncService {
             case "sync-upstream-unreachable":
             case "sync-incompatible-names":
             case "sync-invalid-manifest":
+            case "sync-store-unavailable":
+            case "sync-remote-missing":
+            case "sync-unsupported-version":
+            case "sync-not-linked":
                 logRenderError("Instance sync refused", error);
                 this.notifications.notifyWarning({ title: `${NOTIF}.${code}.title`, desc: `${NOTIF}.${code}.msg` });
                 return;
@@ -217,13 +221,43 @@ export class InstanceSyncService {
         }
     }
 
+    public getSyncInfo(version: BSVersion): Promise<SyncInfo> {
+        return lastValueFrom(this.ipc.sendV2("sync-get-info", version));
+    }
+
     public async openSettings(version: BSVersion): Promise<void> {
-        const current = await lastValueFrom(this.ipc.sendV2("sync-get-launch-mode", version)).catch((): LaunchSyncMode => null);
-        const res = await this.modals.openModal(SyncSettingsModal, { data: current ?? "ask" });
-        if (res.exitCode !== ModalExitCode.COMPLETED || !res.data) {
-            return;
+        try {
+            const info = await this.getSyncInfo(version);
+            if (!info.linked) {
+                return;
+            }
+            const res = await this.modals.openModal(SyncSettingsModal, { data: info });
+            if (res.exitCode !== ModalExitCode.COMPLETED || !res.data) {
+                return;
+            }
+            if (res.data.storeTarget && res.data.storeTarget !== info.storeTarget) {
+                await lastValueFrom(this.ipc.sendV2("sync-set-store-target", { version, storeTarget: res.data.storeTarget }), { defaultValue: undefined });
+            }
+            await lastValueFrom(this.ipc.sendV2("sync-set-launch-mode", { version, mode: res.data.mode }), { defaultValue: undefined });
+        } catch (e) {
+            await this.handleError(version, e);
         }
-        await lastValueFrom(this.ipc.sendV2("sync-set-launch-mode", { version, mode: res.data }), { defaultValue: undefined });
+    }
+
+    /** "Add version → From sync folder": download an instance from a sync folder as a new version. */
+    public async joinFromSyncFolder(): Promise<BSVersion | null> {
+        const res = await this.modals.openModal<SyncSetupResult, BSVersion>(SyncSetupModal, { data: null });
+        if (res.exitCode !== ModalExitCode.COMPLETED || res.data?.action !== "pull-new") {
+            return null;
+        }
+        try {
+            const created = await this.run(this.ipc.sendV2("sync-pull-new-instance", { storeTarget: res.data.storeTarget, instanceId: res.data.instanceId }));
+            this.notifications.notifySuccess({ title: `${NOTIF}.pulled.title`, desc: `${NOTIF}.pulled.msg` });
+            return created;
+        } catch (e) {
+            await this.handleError(null, e);
+            return null;
+        }
     }
 
     /** True when this version folder is linked to a sync instance on this PC (even if its status cannot be read). */
@@ -249,7 +283,12 @@ export class InstanceSyncService {
             const outcome = await this.run(this.ipc.sendV2("sync-pull", version));
             if (outcome?.missingUpstream?.length) {
                 logRenderError("Sync pull: items no longer available upstream", outcome.missingUpstream);
-                this.notifications.notifyWarning({ title: `${NOTIF}.missing-upstream.title`, desc: `${NOTIF}.missing-upstream.msg` });
+                const names = outcome.missingUpstream.map(m => m.label ?? m.id);
+                this.notifications.notifyWarning({
+                    title: `${NOTIF}.missing-upstream.title`,
+                    desc: `${names.length} item(s) could not be downloaded: ${names.join(", ")}`,
+                    duration: 15000,
+                });
             } else {
                 this.notifications.notifySuccess({ title: `${NOTIF}.pulled.title`, desc: `${NOTIF}.pulled.msg` });
             }

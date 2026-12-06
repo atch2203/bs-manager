@@ -44,12 +44,15 @@ describe("renderer InstanceSyncService", () => {
     });
 
     it("warns once when a pull reports missing upstream items", async () => {
-        const sendV2 = jest.fn(() => of({ current: 1, total: 1, data: { version, manifest: {}, missingUpstream: [{ kind: "map", id: "a" }, { kind: "model", id: "b" }] } }));
+        const sendV2 = jest.fn(() => of({ current: 1, total: 1, data: { version, manifest: {}, missingUpstream: [{ kind: "map", id: "a", label: "1a (Song - Mapper)" }, { kind: "model", id: "b", label: "CustomSabers/x.saber" }] } }));
         const { service, notifications } = createService(sendV2);
 
         await service.pull(version);
 
         expect(notifications.notifyWarning).toHaveBeenCalledTimes(1);
+        const desc = notifications.notifyWarning.mock.calls[0][0].desc as string;
+        expect(desc).toContain("1a (Song - Mapper)");
+        expect(desc).toContain("CustomSabers/x.saber");
     });
 
     it("resolves the conflict with the side the user picked", async () => {
@@ -73,7 +76,7 @@ describe("renderer InstanceSyncService", () => {
         expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: expect.objectContaining({ version }) }));
     });
 
-    it.each(["sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest"])(
+    it.each(["sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest", "sync-store-unavailable", "sync-remote-missing", "sync-unsupported-version", "sync-not-linked"])(
         "shows a specific message for %s", async code => {
             const sendV2 = jest.fn(() => throwError(() => new CustomError("x", code)));
             const { service, notifications } = createService(sendV2);
@@ -318,6 +321,32 @@ describe("renderer InstanceSyncService", () => {
             modals.openModal.mockResolvedValue({ exitCode: 0 });
             expect(await service.unlink(version)).toBe(true);
             expect(sendV2).toHaveBeenCalledWith("sync-unlink", version);
+        });
+    });
+
+    describe("settings", () => {
+        it("changes the sync folder and launch mode from the settings window", async () => {
+            const info = { linked: true, status: "in-sync", storeTarget: "/old", launchMode: "ask", lastSyncedAt: "2026-12-06T10:00:00.000Z", name: "T" };
+            const sendV2 = jest.fn((channel: string) => (channel === "sync-get-info" ? of(info) : of(undefined)));
+            const { service, modals } = createService(sendV2);
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: { mode: "auto", storeTarget: "/new" } });
+
+            await service.openSettings(version);
+
+            expect(modals.openModal).toHaveBeenCalledWith("SyncSettingsModal", { data: info });
+            expect(sendV2).toHaveBeenCalledWith("sync-set-store-target", { version, storeTarget: "/new" });
+            expect(sendV2).toHaveBeenCalledWith("sync-set-launch-mode", { version, mode: "auto" });
+        });
+
+        it("keeps the folder when it was not changed", async () => {
+            const info = { linked: true, status: "in-sync", storeTarget: "/old", launchMode: "ask" };
+            const sendV2 = jest.fn((channel: string) => (channel === "sync-get-info" ? of(info) : of(undefined)));
+            const { service, modals } = createService(sendV2);
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: { mode: "off", storeTarget: "/old" } });
+
+            await service.openSettings(version);
+
+            expect(sendV2).not.toHaveBeenCalledWith("sync-set-store-target", expect.anything());
         });
     });
 });

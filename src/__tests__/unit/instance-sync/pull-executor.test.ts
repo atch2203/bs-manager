@@ -125,7 +125,7 @@ describe("runPull", () => {
             { mods: [], maps: [], models: [], files: {} },
         );
 
-        expect(result.data.missingUpstream).toEqual([{ kind: "map", id: "gone" }]);
+        expect(result.data.missingUpstream).toEqual([{ kind: "map", id: "gone", label: "G" }]);
         expect(await read("UserData/a.json")).toBe("new");
     });
 
@@ -196,7 +196,7 @@ describe("runPull", () => {
 
         const result = await pull(remoteManifest({ mods: [wanted] }), { mods: [], maps: [], models: [], files: {} });
 
-        expect(result.data.missingUpstream).toEqual([{ kind: "mod", id: "30" }]);
+        expect(result.data.missingUpstream).toEqual([{ kind: "mod", id: "30", label: "C 1" }]);
     });
 
     it("rolls back the folder a map download actually created (I12)", async () => {

@@ -51,3 +51,11 @@ ipc.on("sync-describe-conflict", (version, reply) => {
 ipc.on("sync-unlink", (version, reply) => {
     reply(from(getInstanceSyncService().unlink(version)));
 });
+
+ipc.on("sync-get-info", (version, reply) => {
+    reply(from(getInstanceSyncService().getSyncInfo(version)));
+});
+
+ipc.on("sync-set-store-target", (args, reply) => {
+    reply(from(getInstanceSyncService().setStoreTarget(args.version, args.storeTarget)));
+});

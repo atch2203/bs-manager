@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from
 import os from "os";
 import path from "path";
 import { lastValueFrom } from "rxjs";
-import { pathExists } from "fs-extra";
+import { copy, pathExists } from "fs-extra";
 import { InstanceSyncDeps, InstanceSyncService } from "main/services/instance-sync/instance-sync.service";
 import { FolderSyncStore } from "main/services/instance-sync/folder-sync-store";
 import { SyncStateRepository } from "main/services/instance-sync/sync-state.repository";
@@ -207,7 +207,7 @@ describe("InstanceSyncService", () => {
             ports.downloadMap.mockResolvedValue(null);
 
             const { data } = await lastValueFrom(service.pull(v1408));
-            expect(data.missingUpstream).toEqual([{ kind: "map", id: "gone" }]);
+            expect(data.missingUpstream).toEqual([{ kind: "map", id: "gone", label: "G" }]);
             expect(await service.getStatus(v1408)).toBe("in-sync");
 
             await put(v1408, "UserData/cfg.json", "played");
@@ -419,6 +419,70 @@ describe("InstanceSyncService", () => {
             expect(deps.state.get(first.instanceId)).toBeNull();
             expect(await service.getLaunchMode(v1408)).toBeNull();
             expect((await service.listRemoteInstances(syncRoot)).map(e => e.instanceId)).toEqual([first.instanceId]);
+        });
+    });
+
+    describe("completeness fixes", () => {
+        it("reports sync info with last synced time and folder", async () => {
+            await create(v1408, "T");
+
+            const info = await service.getSyncInfo(v1408);
+
+            expect(info).toMatchObject({ linked: true, status: "in-sync", storeTarget: syncRoot, launchMode: "ask", name: "T" });
+            expect(info.linked && Date.parse(info.lastSyncedAt)).not.toBeNaN();
+        });
+
+        it("reports an unreachable sync folder in the info instead of failing", async () => {
+            await create(v1408, "T");
+            await rm(syncRoot, { recursive: true, force: true });
+
+            expect(await service.getSyncInfo(v1408)).toMatchObject({ linked: true, status: null, errorCode: "sync-store-unavailable" });
+        });
+
+        it("reports unlinked versions in the info", async () => {
+            expect(await service.getSyncInfo(v1408)).toEqual({ linked: false });
+        });
+
+        it("changes the sync folder to another copy of the same instance", async () => {
+            const { data: first } = await create(v1408, "T");
+            const moved = path.join(base, "moved-sync");
+            await copy(syncRoot, moved);
+
+            await service.setStoreTarget(v1408, moved);
+
+            expect(deps.state.get(first.instanceId).storeTarget).toBe(moved);
+            expect(await service.getStatus(v1408)).toBe("in-sync");
+        });
+
+        it("refuses a folder that does not hold this instance", async () => {
+            await create(v1408, "T");
+            const empty = await mkdtemp(path.join(base, "empty-"));
+
+            await expect(service.setStoreTarget(v1408, empty)).rejects.toMatchObject({ code: "sync-remote-missing" });
+        });
+
+        it("tells who changed the synced copy and when, and lists conflict copies", async () => {
+            const { data: first } = await create(v1408, "T");
+            await new FolderSyncStore(syncRoot).writeManifest({ ...first, revision: "r2", parentRevision: first.revision, createdBy: "other-pc", createdAt: "2026-12-06T10:00:00.000Z" });
+            await writeFile(path.join(syncRoot, first.instanceId, "manifest (conflicted copy).json"), "{}");
+            await put(v1408, "UserData/cfg.json", "local edit");
+
+            const report = await service.describeConflict(v1408);
+
+            expect(report.remoteChangedAt).toBe("2026-12-06T10:00:00.000Z");
+            expect(report.remoteChangedByThisPc).toBe(false);
+            expect(report.conflictCopies).toEqual(["manifest (conflicted copy).json"]);
+            expect(Date.parse(report.localLastSyncedAt)).not.toBeNaN();
+        });
+
+        it("names items that could not be downloaded", async () => {
+            const { data: first } = await create(v1408, "T");
+            await new FolderSyncStore(syncRoot).writeManifest({ ...first, revision: "r2", parentRevision: first.revision, maps: [{ hash: "gone", folder: "1a (Song - Mapper)" }] });
+            ports.downloadMap.mockResolvedValue(null);
+
+            const { data } = await lastValueFrom(service.pull(v1408));
+
+            expect(data.missingUpstream).toEqual([{ kind: "map", id: "gone", label: "1a (Song - Mapper)" }]);
         });
     });
 });

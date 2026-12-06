@@ -1,18 +1,55 @@
 import { useState } from "react";
-import type { LaunchSyncMode } from "main/services/instance-sync/sync-manifest.model";
+import { lastValueFrom } from "rxjs";
+import type { LaunchSyncMode, SyncInfo } from "main/services/instance-sync/sync-manifest.model";
 import { BsmButton } from "renderer/components/shared/bsm-button.component";
+import { useService } from "renderer/hooks/use-service.hook";
 import { useTranslation } from "renderer/hooks/use-translation.hook";
+import { IpcService } from "renderer/services/ipc.service";
 import { ModalComponent, ModalExitCode } from "renderer/services/modale.service";
 
 const MODES: LaunchSyncMode[] = ["ask", "auto", "off"];
 
-export const SyncSettingsModal: ModalComponent<LaunchSyncMode, LaunchSyncMode> = ({ resolver, options: { data } }) => {
+export interface SyncSettingsResult {
+    mode: LaunchSyncMode;
+    storeTarget: string;
+}
+
+type LinkedInfo = Extract<SyncInfo, { linked: true }>;
+
+export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> = ({ resolver, options: { data } }) => {
     const t = useTranslation();
-    const [mode, setMode] = useState<LaunchSyncMode>(data ?? "ask");
+    const ipc = useService(IpcService);
+    const [mode, setMode] = useState<LaunchSyncMode>(data.launchMode ?? "ask");
+    const [storeTarget, setStoreTarget] = useState(data.storeTarget);
+
+    const changeFolder = async () => {
+        const res = await lastValueFrom(ipc.sendV2("choose-folder", { defaultPath: storeTarget }));
+        if (!res.canceled && res.filePaths?.length) {
+            setStoreTarget(res.filePaths[0]);
+        }
+    };
+
+    const statusText = data.status
+        ? t(`modals.instance-sync.settings.status.${data.status}`)
+        : t(`notifications.instance-sync.${data.errorCode ?? "error"}.title`);
 
     return (
-        <div className="w-96 max-w-full text-gray-800 dark:text-gray-200">
+        <div className="w-[28rem] max-w-full text-gray-800 dark:text-gray-200">
             <h1 className="text-3xl uppercase tracking-wide w-full text-center">{t("modals.instance-sync.settings.title")}</h1>
+            {data.name && <p className="mt-2 text-center opacity-80">{data.name}</p>}
+
+            <p className="mt-3 text-sm"><span className="font-bold">{t("modals.instance-sync.settings.status-label")}</span> {statusText}</p>
+            <p className="text-sm">
+                <span className="font-bold">{t("modals.instance-sync.settings.last-synced")}</span>{" "}
+                {data.lastSyncedAt ? new Date(data.lastSyncedAt).toLocaleString() : t("modals.instance-sync.settings.never")}
+            </p>
+
+            <p className="mt-3 font-bold">{t("modals.instance-sync.settings.folder")}</p>
+            <div className="flex gap-2 items-center mt-1">
+                <span className="grow truncate rounded-md bg-light-main-color-1 dark:bg-main-color-1 px-2 py-1 text-sm" title={storeTarget}>{storeTarget}</span>
+                <BsmButton typeColor="secondary" className="rounded-md px-3 py-1 shrink-0" withBar={false} text="modals.instance-sync.settings.change-folder" onClick={changeFolder} />
+            </div>
+
             <p className="mt-3 font-bold">{t("modals.instance-sync.settings.launch-mode")}</p>
             {MODES.map(m => (
                 <label key={m} htmlFor={`launch-mode-${m}`} className="flex items-start gap-2 mt-2 cursor-pointer">
@@ -25,7 +62,7 @@ export const SyncSettingsModal: ModalComponent<LaunchSyncMode, LaunchSyncMode> =
             ))}
             <div className="grid grid-flow-col grid-cols-2 gap-4 mt-4">
                 <BsmButton typeColor="cancel" className="rounded-md text-center transition-all" withBar={false} text="misc.cancel" onClick={() => resolver({ exitCode: ModalExitCode.CANCELED })} />
-                <BsmButton typeColor="primary" className="rounded-md text-center transition-all" withBar={false} text="modals.instance-sync.settings.save" onClick={() => resolver({ exitCode: ModalExitCode.COMPLETED, data: mode })} />
+                <BsmButton typeColor="primary" className="rounded-md text-center transition-all" withBar={false} text="modals.instance-sync.settings.save" onClick={() => resolver({ exitCode: ModalExitCode.COMPLETED, data: { mode, storeTarget } })} />
             </div>
         </div>
     );

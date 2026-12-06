@@ -1,5 +1,5 @@
 import { BSVersion } from "shared/bs-version.interface";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { TabNavBar } from "renderer/components/shared/tab-nav-bar.component";
 import { BsmDropdownButton } from "renderer/components/shared/bsm-dropdown-button.component";
@@ -31,7 +31,7 @@ import { noop } from "shared/helpers/function.helpers";
 import { useTranslationV2 } from "renderer/hooks/use-translation.hook";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { InstanceSyncService } from "renderer/services/instance-sync.service";
-import type { SyncStatus } from "main/services/instance-sync/sync-manifest.model";
+import type { SyncInfo } from "main/services/instance-sync/sync-manifest.model";
 
 export function VersionViewer() {
 
@@ -52,8 +52,9 @@ export function VersionViewer() {
     const navigate = useNavigate();
     const [currentTabIndex, setCurrentTabIndex] = useState(0);
     const modsSlideRef = useRef<ModsSlideRef>(null);
-    const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
-    const [syncLinked, setSyncLinked] = useState(false);
+    const [syncInfo, setSyncInfo] = useState<SyncInfo>({ linked: false });
+    const syncLinked = syncInfo.linked;
+    const syncStatus = syncInfo.linked ? syncInfo.status : null;
 
     useOnUpdate(() => {
 
@@ -123,13 +124,19 @@ export function VersionViewer() {
         }
         navigate(`/bs-version/${version.BSVersion}`, { state: version });
     };
+    // Launch-time sync (pull before / push after) changes the status shown in the menu
+    useEffect(() => {
+        const sub = bsLauncher.versionRunning$.subscribe(running => {
+            if (!running) { refreshSyncStatus(); }
+        });
+        return () => sub.unsubscribe();
+    }, [state]);
+
     const refreshSyncStatus = () => {
         if (state.steam || state.oculus) {
-            setSyncLinked(false);
-            return setSyncStatus(null);
+            return setSyncInfo({ linked: false });
         }
-        instanceSync.getStatus(state).then(setSyncStatus).catch(noop);
-        instanceSync.isLinked(state).then(setSyncLinked).catch(noop);
+        instanceSync.getSyncInfo(state).then(setSyncInfo).catch(noop);
     };
     const syncUnlink = async () => {
         if (await instanceSync.unlink(state)) { refreshSyncStatus(); }
@@ -251,7 +258,8 @@ export function VersionViewer() {
                 !state.steam && !state.oculus && !syncLinked && { text: "pages.version-viewer.dropdown.sync-setup", icon: "sync", onClick: syncSetup },
                 !!syncStatus && { text: `pages.version-viewer.dropdown.sync-push.${syncStatus}`, icon: "export", onClick: syncPush },
                 !!syncStatus && { text: `pages.version-viewer.dropdown.sync-pull.${syncStatus}`, icon: "download", onClick: syncPull },
-                !!syncStatus && { text: "pages.version-viewer.dropdown.sync-settings", icon: "settings", onClick: () => instanceSync.openSettings(state) },
+                syncLinked && !syncStatus && { text: "pages.version-viewer.dropdown.sync-unavailable", icon: "warning", onClick: () => instanceSync.openSettings(state).then(refreshSyncStatus) },
+                syncLinked && { text: "pages.version-viewer.dropdown.sync-settings", icon: "settings", onClick: () => instanceSync.openSettings(state).then(refreshSyncStatus) },
                 syncLinked && { text: "pages.version-viewer.dropdown.sync-unlink", icon: "unlink", onClick: syncUnlink },
                 { text: "pages.version-viewer.dropdown.create-shortcut", icon: "shortcut", onClick: createLaunchShortcut },
                 !state.steam && !state.oculus && { text: "pages.version-viewer.dropdown.uninstall", icon: "trash", onClick: uninstall }]} />
