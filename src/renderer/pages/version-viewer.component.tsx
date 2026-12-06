@@ -53,6 +53,7 @@ export function VersionViewer() {
     const [currentTabIndex, setCurrentTabIndex] = useState(0);
     const modsSlideRef = useRef<ModsSlideRef>(null);
     const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+    const [syncLinked, setSyncLinked] = useState(false);
 
     useOnUpdate(() => {
 
@@ -123,8 +124,15 @@ export function VersionViewer() {
         navigate(`/bs-version/${version.BSVersion}`, { state: version });
     };
     const refreshSyncStatus = () => {
-        if (state.steam || state.oculus) { return setSyncStatus(null); }
+        if (state.steam || state.oculus) {
+            setSyncLinked(false);
+            return setSyncStatus(null);
+        }
         instanceSync.getStatus(state).then(setSyncStatus).catch(noop);
+        instanceSync.isLinked(state).then(setSyncLinked).catch(noop);
+    };
+    const syncUnlink = async () => {
+        if (await instanceSync.unlink(state)) { refreshSyncStatus(); }
     };
     const syncSetup = async () => {
         const synced = await instanceSync.setup(state);
@@ -240,10 +248,11 @@ export function VersionViewer() {
                 !state.steam && !state.oculus && { text: "pages.version-viewer.dropdown.edit", icon: "edit", onClick: edit },
                 !state.oculus && { text: "pages.version-viewer.dropdown.clone", icon: "copy", onClick: clone },
                 { text: "pages.version-viewer.dropdown.shared-folders", icon: "link", onClick: openShareFolderModal },
-                !state.steam && !state.oculus && !syncStatus && { text: "pages.version-viewer.dropdown.sync-setup", icon: "sync", onClick: syncSetup },
+                !state.steam && !state.oculus && !syncLinked && { text: "pages.version-viewer.dropdown.sync-setup", icon: "sync", onClick: syncSetup },
                 !!syncStatus && { text: `pages.version-viewer.dropdown.sync-push.${syncStatus}`, icon: "export", onClick: syncPush },
                 !!syncStatus && { text: `pages.version-viewer.dropdown.sync-pull.${syncStatus}`, icon: "download", onClick: syncPull },
                 !!syncStatus && { text: "pages.version-viewer.dropdown.sync-settings", icon: "settings", onClick: () => instanceSync.openSettings(state) },
+                syncLinked && { text: "pages.version-viewer.dropdown.sync-unlink", icon: "unlink", onClick: syncUnlink },
                 { text: "pages.version-viewer.dropdown.create-shortcut", icon: "shortcut", onClick: createLaunchShortcut },
                 !state.steam && !state.oculus && { text: "pages.version-viewer.dropdown.uninstall", icon: "trash", onClick: uninstall }]} />
         </>

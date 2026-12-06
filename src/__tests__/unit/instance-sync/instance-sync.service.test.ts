@@ -408,4 +408,17 @@ describe("InstanceSyncService", () => {
             expect(await service.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId })).toBe("conflict");
         });
     });
+
+    describe("unlink", () => {
+        it("removes the link and this PC's sync state, leaving the sync folder alone", async () => {
+            const { data: first } = await create(v1408, "T");
+
+            await service.unlink(v1408);
+
+            expect(metadata.get(folderOf(v1408)).syncInstanceId).toBeUndefined();
+            expect(deps.state.get(first.instanceId)).toBeNull();
+            expect(await service.getLaunchMode(v1408)).toBeNull();
+            expect((await service.listRemoteInstances(syncRoot)).map(e => e.instanceId)).toEqual([first.instanceId]);
+        });
+    });
 });

@@ -16,6 +16,7 @@ jest.mock("renderer/components/modal/modal-types/instance-sync/sync-setup-modal.
 jest.mock("renderer/components/modal/modal-types/instance-sync/pre-pull-modal.component", () => ({ PrePullModal: "PrePullModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/push-after-exit-modal.component", () => ({ PushAfterExitModal: "PushAfterExitModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/sync-settings-modal.component", () => ({ SyncSettingsModal: "SyncSettingsModal" }));
+jest.mock("renderer/components/modal/modal-types/instance-sync/unlink-sync-modal.component", () => ({ UnlinkSyncModal: "UnlinkSyncModal" }));
 
 const version: BSVersion = { BSVersion: "1.40.8" };
 
@@ -302,6 +303,21 @@ describe("renderer InstanceSyncService", () => {
             await service.afterExit(version, () => true);
 
             expect(sendV2).not.toHaveBeenCalledWith("sync-push", expect.anything());
+        });
+    });
+
+    describe("unlink", () => {
+        it("asks for confirmation before unlinking", async () => {
+            const sendV2 = jest.fn(() => of(undefined));
+            const { service, modals } = createService(sendV2);
+            modals.openModal.mockResolvedValue({ exitCode: 2 });
+
+            expect(await service.unlink(version)).toBe(false);
+            expect(sendV2).not.toHaveBeenCalledWith("sync-unlink", expect.anything());
+
+            modals.openModal.mockResolvedValue({ exitCode: 0 });
+            expect(await service.unlink(version)).toBe(true);
+            expect(sendV2).toHaveBeenCalledWith("sync-unlink", version);
         });
     });
 });

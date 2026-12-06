@@ -396,6 +396,23 @@ export class InstanceSyncService {
         });
     }
 
+    /** Stop syncing this version folder on this PC. The sync folder and other PCs are left untouched. */
+    public async unlink(version: BSVersion): Promise<void> {
+        const instanceId = (await this.deps.versions.getAllVersionMetadata(version))?.syncInstanceId;
+        await this.deps.versions.setVersionSyncInstanceId(version, null);
+        if (!instanceId) {
+            return;
+        }
+        // Keep the state while another folder on this PC still uses the instance (e.g. a duplicate link being fixed)
+        for (const other of await this.deps.versions.getInstalledVersions()) {
+            const otherId = (await this.deps.versions.getAllVersionMetadata(other).catch((): null => null))?.syncInstanceId;
+            if (otherId === instanceId) {
+                return;
+            }
+        }
+        this.deps.state.remove(instanceId);
+    }
+
     public async getLaunchMode(version: BSVersion): Promise<LaunchSyncMode | null> {
         const instanceId = (await this.deps.versions.getAllVersionMetadata(version))?.syncInstanceId;
         const state = instanceId ? this.deps.state.get(instanceId) : null;

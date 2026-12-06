@@ -47,3 +47,7 @@ ipc.on("sync-set-launch-mode", (args, reply) => {
 ipc.on("sync-describe-conflict", (version, reply) => {
     reply(from(getInstanceSyncService().describeConflict(version)));
 });
+
+ipc.on("sync-unlink", (version, reply) => {
+    reply(from(getInstanceSyncService().unlink(version)));
+});

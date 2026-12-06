@@ -4,6 +4,7 @@ import { SyncConflictModal } from "renderer/components/modal/modal-types/instanc
 import { PrePullModal } from "renderer/components/modal/modal-types/instance-sync/pre-pull-modal.component";
 import { PushAfterExitModal } from "renderer/components/modal/modal-types/instance-sync/push-after-exit-modal.component";
 import { SyncSettingsModal } from "renderer/components/modal/modal-types/instance-sync/sync-settings-modal.component";
+import { UnlinkSyncModal } from "renderer/components/modal/modal-types/instance-sync/unlink-sync-modal.component";
 import { SyncSetupModal, SyncSetupResult } from "renderer/components/modal/modal-types/instance-sync/sync-setup-modal.component";
 import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
@@ -200,6 +201,22 @@ export class InstanceSyncService {
         }
     }
 
+    /** Stop syncing this version on this PC, after confirmation. Resolves true when unlinked. */
+    public async unlink(version: BSVersion): Promise<boolean> {
+        const res = await this.modals.openModal(UnlinkSyncModal, { data: version });
+        if (res.exitCode !== ModalExitCode.COMPLETED) {
+            return false;
+        }
+        try {
+            await lastValueFrom(this.ipc.sendV2("sync-unlink", version), { defaultValue: undefined });
+            this.notifications.notifySuccess({ title: `${NOTIF}.unlinked.title`, desc: `${NOTIF}.unlinked.msg` });
+            return true;
+        } catch (e) {
+            await this.handleError(version, e);
+            return false;
+        }
+    }
+
     public async openSettings(version: BSVersion): Promise<void> {
         const current = await lastValueFrom(this.ipc.sendV2("sync-get-launch-mode", version)).catch((): LaunchSyncMode => null);
         const res = await this.modals.openModal(SyncSettingsModal, { data: current ?? "ask" });
@@ -207,6 +224,11 @@ export class InstanceSyncService {
             return;
         }
         await lastValueFrom(this.ipc.sendV2("sync-set-launch-mode", { version, mode: res.data }), { defaultValue: undefined });
+    }
+
+    /** True when this version folder is linked to a sync instance on this PC (even if its status cannot be read). */
+    public async isLinked(version: BSVersion): Promise<boolean> {
+        return (await lastValueFrom(this.ipc.sendV2("sync-get-launch-mode", version)).catch((): null => null)) !== null;
     }
 
     public getStatus(version: BSVersion): Promise<SyncStatus | null> {

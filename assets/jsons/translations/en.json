@@ -205,6 +205,7 @@
                 "shared-folders": "Shared Folders",
                 "sync-setup": "Sync instance…",
             "sync-settings": "Sync settings…",
+            "sync-unlink": "Stop syncing",
                 "sync-push": {
                     "in-sync": "Push (in sync)",
                     "local-changed": "Push (local changes)",
@@ -392,6 +393,10 @@
     },
     "notifications": {
         "instance-sync": {
+                "unlinked": {
+                    "title": "Stopped syncing",
+                    "msg": "This version is no longer synced on this PC. The sync folder was not changed."
+                },
                 "launch-check-failed": {
                     "title": "Could not check sync",
                     "msg": "The sync folder could not be checked. Launching without syncing."
@@ -829,6 +834,11 @@
     },
     "modals": {
         "instance-sync": {
+                "unlink": {
+                    "title": "Stop syncing?",
+                    "description": "{version} will no longer sync on this PC. Nothing is deleted: the sync folder and your other PCs keep their copy.",
+                    "confirm": "Stop syncing"
+                },
                 "pre-pull": {
                     "title": "Newer sync available",
                     "description": "{version} was changed on another PC. Pull those changes before launching?",

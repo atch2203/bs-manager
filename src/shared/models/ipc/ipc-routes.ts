@@ -188,6 +188,7 @@ export interface IpcChannelMapping {
     "sync-get-launch-mode": { request: BSVersion, response: LaunchSyncMode | null };
     "sync-set-launch-mode": { request: { version: BSVersion; mode: LaunchSyncMode }, response: void };
     "sync-describe-conflict": { request: BSVersion, response: ConflictReport };
+    "sync-unlink": { request: BSVersion, response: void };
 
     /* ** OTHERS (if your IPC channel is not in a "-ipcs" file, put it here) ** */
     "shortcut-launch-options": { request: void, response: LaunchOption };
