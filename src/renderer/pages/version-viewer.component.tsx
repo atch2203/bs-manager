@@ -243,6 +243,7 @@ export function VersionViewer() {
                 !state.steam && !state.oculus && !syncStatus && { text: "pages.version-viewer.dropdown.sync-setup", icon: "sync", onClick: syncSetup },
                 !!syncStatus && { text: `pages.version-viewer.dropdown.sync-push.${syncStatus}`, icon: "export", onClick: syncPush },
                 !!syncStatus && { text: `pages.version-viewer.dropdown.sync-pull.${syncStatus}`, icon: "download", onClick: syncPull },
+                !!syncStatus && { text: "pages.version-viewer.dropdown.sync-settings", icon: "settings", onClick: () => instanceSync.openSettings(state) },
                 { text: "pages.version-viewer.dropdown.create-shortcut", icon: "shortcut", onClick: createLaunchShortcut },
                 !state.steam && !state.oculus && { text: "pages.version-viewer.dropdown.uninstall", icon: "trash", onClick: uninstall }]} />
         </>

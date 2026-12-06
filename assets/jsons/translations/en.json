@@ -204,6 +204,7 @@
                 "create-shortcut": "Create a shortcut",
                 "shared-folders": "Shared Folders",
                 "sync-setup": "Sync instance…",
+            "sync-settings": "Sync settings…",
                 "sync-push": {
                     "in-sync": "Push (in sync)",
                     "local-changed": "Push (local changes)",
@@ -391,6 +392,10 @@
     },
     "notifications": {
         "instance-sync": {
+                "launch-check-failed": {
+                    "title": "Could not check sync",
+                    "msg": "The sync folder could not be checked. Launching without syncing."
+                },
             "sync-linked-content": {
                 "title": "Shared folders are linked",
                 "msg": "This version uses shared folders (Shared Folders menu). Unlink them before pulling, so other versions are not changed."
@@ -824,12 +829,49 @@
     },
     "modals": {
         "instance-sync": {
+                "pre-pull": {
+                    "title": "Newer sync available",
+                    "description": "{version} was changed on another PC. Pull those changes before launching?",
+                    "pull": "Pull & launch",
+                    "skip": "Launch without pulling"
+                },
+                "push-after-exit": {
+                    "title": "Push changes?",
+                    "description": "You changed {version} while playing. Push the changes to the sync folder now?",
+                    "push": "Push",
+                    "later": "Not now"
+                },
+                "settings": {
+                    "title": "Sync settings",
+                    "launch-mode": "When launching from BS Manager",
+                    "save": "Save",
+                    "modes": {
+                        "ask": {
+                            "title": "Ask",
+                            "desc": "Ask before pulling a newer copy and before pushing changes."
+                        },
+                        "auto": {
+                            "title": "Automatic",
+                            "desc": "Pull before launch and push after the game closes. Conflicts still ask."
+                        },
+                        "off": {
+                            "title": "Off",
+                            "desc": "Only sync when you use Push/Pull yourself."
+                        }
+                    }
+                },
             "conflict": {
                 "title": "Sync conflict",
                 "description": "{version} changed on this PC and in the sync folder since the last sync. Which version do you want to keep?",
                 "backup-note": "The version you don't keep is saved as a backup (locally in .sync-backups, or in the sync folder's history).",
                 "keep-local": "Keep this PC's",
-                "keep-remote": "Keep synced"
+                "keep-remote": "Keep synced",
+                    "launch-anyway": "Launch without syncing",
+                    "no-base": "No common sync point found: showing everything that differs.",
+                    "both": "Changed on both PCs",
+                    "differs": "Differs",
+                    "local-only": "Only on this PC",
+                    "remote-only": "Only in the sync folder"
             },
             "setup": {
                 "title": "Sync instance",
