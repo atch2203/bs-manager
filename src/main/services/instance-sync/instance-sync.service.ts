@@ -19,6 +19,7 @@ import { InstanceSyncState, SyncStateRepository } from "./sync-state.repository"
 import { computeSyncStatus, fingerprint } from "./sync-status";
 import { SyncStore } from "./sync-store.interface";
 import { FolderSyncStore } from "./folder-sync-store";
+import { parseTarget } from "./sync-target";
 import { validateRemoteManifest } from "./manifest-validation";
 
 export interface InstanceSyncDeps {
@@ -44,6 +45,8 @@ export interface InstanceSyncDeps {
     };
     /** A fresh empty temporary folder. */
     tempDir(): Promise<string>;
+    /** OAuth client ID configured for Google Drive (drive.file only sees that client's files). */
+    currentDriveClientId?(): string | undefined;
 }
 
 export interface ZipInstanceInfo {
@@ -163,6 +166,9 @@ export class InstanceSyncService {
         }
         const root = await this.deps.versions.getVersionPath(version);
         await this.assertSingleLink(instanceId, root);
+        if (state.storeKind === "gdrive" && state.driveClientId && state.driveClientId !== this.deps.currentDriveClientId?.()) {
+            throw new CustomError("This instance was synced with another Google OAuth client", "sync-drive-client-mismatch", { expected: state.driveClientId });
+        }
         return { instanceId, state, store: this.deps.createStore(state.storeTarget), root };
     }
 
@@ -350,7 +356,15 @@ export class InstanceSyncService {
     }
 
     private freshState(instanceId: string, storeTarget: string, name?: string): InstanceSyncState {
-        return { instanceId, storeKind: "folder", storeTarget, lastSyncedRevision: null, lastSyncedFingerprint: null, extraExcludes: [], name };
+        return { instanceId, lastSyncedRevision: null, lastSyncedFingerprint: null, extraExcludes: [], name, ...this.targetFields(storeTarget) };
+    }
+
+    /** storeTarget + storeKind (+ the Drive OAuth client for Drive targets). */
+    private targetFields(storeTarget: string): Pick<InstanceSyncState, "storeTarget" | "storeKind" | "driveClientId"> {
+        if (!storeTarget || parseTarget(storeTarget).kind === "folder") {
+            return { storeTarget, storeKind: "folder", driveClientId: undefined };
+        }
+        return { storeTarget, storeKind: "gdrive", driveClientId: this.deps.currentDriveClientId?.() };
     }
 
     /** Clone a folder for `remote`, pull into it, and only then point the instance link at it. */
@@ -411,7 +425,8 @@ export class InstanceSyncService {
         return this.statusOf(await this.linked(version));
     }
 
-    private async pushLinked(version: BSVersion, link: Linked, name: string | null, previous: SyncManifest | null, outer: Subscriber<Progression<unknown>>): Promise<SyncManifest> {
+    /** `carryFrom` supplies missing-upstream references when it is not `previous` (e.g. moving to a new target). */
+    private async pushLinked(version: BSVersion, link: Linked, name: string | null, previous: SyncManifest | null, outer: Subscriber<Progression<unknown>>, carryFrom: SyncManifest | null = previous): Promise<SyncManifest> {
         if (previous) {
             // Never archive or overwrite a revision whose files have not fully arrived
             const notReady = await findNotReady(link.store, link.instanceId, previous.files);
@@ -429,7 +444,7 @@ export class InstanceSyncService {
             machineId: this.deps.state.machineId(),
             extraExcludes: link.state.extraExcludes,
             cache,
-            carryForward: this.carryForward(link.state, previous),
+            carryForward: this.carryForward(link.state, carryFrom),
         }), outer);
         await cache.save();
         this.markSynced(link.state, manifest.revision, await this.scan(link.root, link.state));
@@ -516,6 +531,30 @@ export class InstanceSyncService {
         this.deps.state.remove(instanceId);
     }
 
+    /**
+     * Upload this instance to another target (e.g. a sync folder to Google Drive) under the same id,
+     * then sync with that target from now on. Other PCs re-point with "Change folder". The old target is not touched.
+     */
+    public moveToTarget(version: BSVersion, storeTarget: string): Observable<Progression<SyncManifest>> {
+        return asProgress(async subscriber => {
+            const link = await this.linked(version);
+            const status = await this.statusOf(link);
+            if (status === "remote-syncing") {
+                throw new RemoteStillSyncingError([]);
+            }
+            if (status !== "in-sync" && status !== "local-changed") {
+                throw new CustomError(`Cannot move while ${status}`, "sync-conflict", { status });
+            }
+            const target = this.deps.createStore(storeTarget);
+            if (await target.readManifest(link.instanceId).catch((): null => null)) {
+                throw new CustomError("That location already holds this instance: use Change folder instead", "sync-target-has-instance");
+            }
+            const oldManifest = await link.store.readManifest(link.instanceId);
+            const moved: Linked = { ...link, store: target, state: { ...link.state, ...this.targetFields(storeTarget) } };
+            return this.pushLinked(version, moved, oldManifest?.name ?? null, null, subscriber, oldManifest);
+        });
+    }
+
     public async getLaunchMode(version: BSVersion): Promise<LaunchSyncMode | null> {
         const instanceId = (await this.deps.versions.getAllVersionMetadata(version))?.syncInstanceId;
         const state = instanceId ? this.deps.state.get(instanceId) : null;
@@ -569,7 +608,7 @@ export class InstanceSyncService {
     public async setStoreTarget(version: BSVersion, storeTarget: string): Promise<void> {
         const link = await this.linked(version);
         await this.requireRemote(this.deps.createStore(storeTarget), link.instanceId);
-        this.deps.state.save({ ...link.state, storeTarget });
+        this.deps.state.save({ ...link.state, ...this.targetFields(storeTarget) });
     }
 
     /** Information-only list of what differs, relative to the last revision both sides agreed on. */

@@ -5,7 +5,7 @@ import path from "path";
 import { GoogleDriveSyncStore } from "main/services/instance-sync/google-drive-sync-store";
 import { RemoteStillSyncingError } from "main/services/instance-sync/sync-errors";
 import { SyncManifest } from "main/services/instance-sync/sync-manifest.model";
-import { FakeDriveApi } from "./fake-drive-api";
+import { FakeDriveApi } from "test-support/fake-drive-api";
 
 const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 

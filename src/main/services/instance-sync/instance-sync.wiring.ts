@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { mkdtemp } from "fs/promises";
 import os from "os";
 import { createSyncZip, extractSyncZip } from "./sync-zip";
-import { app } from "electron";
+import { app, shell } from "electron";
+import { OAuth2Client } from "google-auth-library";
 import { BSVersion } from "shared/bs-version.interface";
 import { BSLocalVersionService } from "../bs-local-version.service";
 import { ConfigurationService } from "../configuration.service";
@@ -15,6 +16,13 @@ import { BeatSaverService } from "../thrid-party/beat-saver/beat-saver.service";
 import { ModelSaberService } from "../thrid-party/model-saber/model-saber.service";
 import { createFetchableResolvers } from "./fetchable-resolvers";
 import { FolderSyncStore } from "./folder-sync-store";
+import { GoogleDriveApi } from "./drive-api.google";
+import { LazyDriveApi } from "./drive-api.lazy";
+import { createDriveTokenStore } from "./drive-token-store";
+import { GoogleDriveAuthService } from "./google-drive-auth.service";
+import { GoogleDriveSyncStore } from "./google-drive-sync-store";
+import { startOAuthLoopback } from "./oauth-loopback";
+import { driveTarget, parseTarget } from "./sync-target";
 import { HashCache } from "./instance-scanner";
 import { InstanceSyncDeps, InstanceSyncService } from "./instance-sync.service";
 import { PullPorts } from "./pull-executor";
@@ -53,6 +61,39 @@ function createRemoteHashCache(filePath: string): HashCache {
     };
 }
 
+let driveAuth: GoogleDriveAuthService;
+
+export function getGoogleDriveAuth(): GoogleDriveAuthService {
+    driveAuth ??= new GoogleDriveAuthService({
+        config: ConfigurationService.getInstance(),
+        secureStore: createDriveTokenStore(path.join(app.getPath("userData"), "instance-sync", "google-drive-auth.bin")),
+        openExternal: url => shell.openExternal(url),
+        createOAuthClient: (clientId, clientSecret, redirectUri) => new OAuth2Client({ clientId, clientSecret, redirectUri }),
+        startLoopback: startOAuthLoopback,
+        fetchAccount: client => new GoogleDriveApi(client as OAuth2Client).about(),
+    });
+    return driveAuth;
+}
+
+/** The signed-in account's "BS Manager Sync" folder as a sync target (created on first use). */
+export async function getDriveRootTarget(): Promise<string> {
+    const { client, accountId } = await getGoogleDriveAuth().getAuthorizedClient();
+    const api = new GoogleDriveApi(client as OAuth2Client);
+    return driveTarget(accountId, await api.ensureRoot());
+}
+
+function createSyncStore(storeTarget: string, folderHashCache: HashCache) {
+    const target = parseTarget(storeTarget);
+    if (target.kind === "folder") {
+        return new FolderSyncStore(target.path, { hashCache: folderHashCache });
+    }
+    const lazy = new LazyDriveApi(target.accountId, async () => {
+        const authorized = await getGoogleDriveAuth().getAuthorizedClient();
+        return { api: new GoogleDriveApi(authorized.client as OAuth2Client), accountId: authorized.accountId, email: authorized.email };
+    });
+    return new GoogleDriveSyncStore(lazy, target.rootId);
+}
+
 /** Real BS Manager services behind the InstanceSyncService ports. */
 function createDefaultDeps(): InstanceSyncDeps {
     const versions = BSLocalVersionService.getInstance();
@@ -88,7 +129,8 @@ function createDefaultDeps(): InstanceSyncDeps {
     return {
         versions,
         state: new SyncStateRepository(ConfigurationService.getInstance()),
-        createStore: storeTarget => new FolderSyncStore(storeTarget, { hashCache: remoteHashCache }),
+        createStore: storeTarget => createSyncStore(storeTarget, remoteHashCache),
+        currentDriveClientId: () => getGoogleDriveAuth().currentClientId(),
         createResolvers: (version, root) => createFetchableResolvers(root, {
             mods: {
                 getInstalledMods: () => mods.getInstalledMods(version),

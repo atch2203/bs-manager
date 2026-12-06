@@ -25,6 +25,7 @@ describe("InstanceSyncService", () => {
     let service: InstanceSyncService;
     let ports: jest.Mocked<PullPorts>;
     let extractCalls: { zipPath: string; only: boolean }[];
+    let driveClientId: string | undefined;
 
     const folderOf = (v: BSVersion) => path.join(versionsDir, v.name ?? v.BSVersion);
     const put = async (v: BSVersion, rel: string, content: string) => {
@@ -45,6 +46,7 @@ describe("InstanceSyncService", () => {
         syncRoot = path.join(base, "sync");
         metadata = new Map();
         extractCalls = [];
+        driveClientId = undefined;
         installed = [v1408];
         await put(v1408, "UserData/cfg.json", "v1");
 
@@ -89,6 +91,7 @@ describe("InstanceSyncService", () => {
                 },
             },
             tempDir: () => mkdtemp(path.join(base, "tmp-")),
+            currentDriveClientId: () => driveClientId,
             versionsDirectory: () => versionsDir,
             hashCachePath: id => path.join(base, "cache", `${id}.json`),
         };
@@ -933,6 +936,55 @@ describe("InstanceSyncService", () => {
             const { data } = await lastValueFrom(service.pull(v1408));
 
             expect(data.version.BSVersion).toBe("1.41.0");
+        });
+    });
+
+    describe("Google Drive targets and moving", () => {
+        it("moves an instance to another target under the same id", async () => {
+            const { data: first } = await create(v1408, "T");
+            await put(v1408, "UserData/cfg.json", "v2");
+            const newRoot = path.join(base, "new-sync");
+
+            await lastValueFrom(service.moveToTarget(v1408, newRoot));
+
+            const moved = await new FolderSyncStore(newRoot).readManifest(first.instanceId);
+            expect(moved.instanceId).toBe(first.instanceId);
+            expect(await readFile(path.join(newRoot, first.instanceId, "files", "UserData", "cfg.json"), "utf-8")).toBe("v2");
+            expect(deps.state.get(first.instanceId).storeTarget).toBe(newRoot);
+            expect((await new FolderSyncStore(syncRoot).readManifest(first.instanceId)).revision).toBe(first.revision);
+            expect(await service.getStatus(v1408)).toBe("in-sync");
+        });
+
+        it("refuses to move while the synced copy is newer or in conflict", async () => {
+            const { data: first } = await create(v1408, "T");
+            deps.state.save({ ...deps.state.get(first.instanceId), lastSyncedRevision: "older" });
+
+            await expect(lastValueFrom(service.moveToTarget(v1408, path.join(base, "new-sync")))).rejects.toMatchObject({ code: "sync-conflict" });
+        });
+
+        it("refuses to move onto a target that already holds the instance", async () => {
+            await create(v1408, "T");
+            const copyRoot = path.join(base, "copy-sync");
+            await copy(syncRoot, copyRoot);
+
+            await expect(lastValueFrom(service.moveToTarget(v1408, copyRoot))).rejects.toMatchObject({ code: "sync-target-has-instance" });
+        });
+
+        it("records the Drive OAuth client for Drive targets and refuses another client", async () => {
+            driveClientId = "client-A";
+            const { data: first } = await create(v1408, "T");
+            deps.state.save({ ...deps.state.get(first.instanceId), storeKind: "gdrive", driveClientId: "client-A" });
+            driveClientId = "client-B";
+
+            await expect(service.getStatus(v1408)).rejects.toMatchObject({ code: "sync-drive-client-mismatch" });
+        });
+
+        it("saves the target kind and Drive client when linking a Drive target", async () => {
+            driveClientId = "client-A";
+            deps.createStore = target => new FolderSyncStore(target.startsWith("gdrive://") ? syncRoot : target);
+            const { data: first } = await lastValueFrom(service.createInstance(v1408, { storeTarget: "gdrive://acc/root1", name: "T" }));
+
+            expect(deps.state.get(first.instanceId)).toMatchObject({ storeKind: "gdrive", driveClientId: "client-A", storeTarget: "gdrive://acc/root1" });
         });
     });
 });

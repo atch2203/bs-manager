@@ -69,6 +69,11 @@ export class GoogleDriveAuthService {
         }
     }
 
+    /** Configured OAuth client ID, if any. */
+    public currentClientId(): string | undefined {
+        return this.client()?.clientId;
+    }
+
     public async getStatus(): Promise<DriveAuthStatus> {
         const client = this.client();
         const saved = client ? await this.saved() : null;
