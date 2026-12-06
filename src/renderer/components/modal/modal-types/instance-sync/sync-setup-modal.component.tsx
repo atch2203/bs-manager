@@ -6,6 +6,7 @@ import { BsmButton } from "renderer/components/shared/bsm-button.component";
 import { useService } from "renderer/hooks/use-service.hook";
 import { useTranslation } from "renderer/hooks/use-translation.hook";
 import { IpcService } from "renderer/services/ipc.service";
+import { InstanceSyncService } from "renderer/services/instance-sync.service";
 import { ModalComponent, ModalExitCode } from "renderer/services/modale.service";
 
 export type SyncSetupResult =
@@ -17,19 +18,19 @@ export type SyncSetupResult =
 export const SyncSetupModal: ModalComponent<SyncSetupResult, BSVersion | null> = ({ resolver, options: { data: version } }) => {
     const t = useTranslation();
     const ipc = useService(IpcService);
+    const instanceSync = useService(InstanceSyncService);
 
     const [storeTarget, setStoreTarget] = useState("");
     const [instances, setInstances] = useState<InstanceIndexEntry[]>([]);
     const [name, setName] = useState(version?.name ? `${version.BSVersion} ${version.name}` : version?.BSVersion ?? "");
 
-    const chooseFolder = async () => {
-        const res = await lastValueFrom(ipc.sendV2("choose-folder"));
-        if (res.canceled || !res.filePaths?.length) {
+    const choose = async (kind: "folder" | "gdrive") => {
+        const target = await instanceSync.pickTarget(kind);
+        if (!target) {
             return;
         }
-        const [folder] = res.filePaths;
-        setStoreTarget(folder);
-        setInstances(await lastValueFrom(ipc.sendV2("sync-list-remote-instances", { storeTarget: folder })).catch((): InstanceIndexEntry[] => []));
+        setStoreTarget(target);
+        setInstances(await lastValueFrom(ipc.sendV2("sync-list-remote-instances", { storeTarget: target })).catch((): InstanceIndexEntry[] => []));
     };
 
     const done = (result: SyncSetupResult) => resolver({ exitCode: ModalExitCode.COMPLETED, data: result });
@@ -40,8 +41,9 @@ export const SyncSetupModal: ModalComponent<SyncSetupResult, BSVersion | null> =
             <p className="mt-3 text-sm">{t("modals.instance-sync.setup.description")}</p>
 
             <div className="flex gap-2 items-center mt-3">
-                <span className="grow truncate rounded-md bg-light-main-color-1 dark:bg-main-color-1 px-2 py-1 text-sm">{storeTarget || t("modals.instance-sync.setup.no-folder")}</span>
-                <BsmButton typeColor="primary" className="rounded-md px-3 py-1 shrink-0" withBar={false} text="modals.instance-sync.setup.choose-folder" onClick={chooseFolder} />
+                <span className="grow truncate rounded-md bg-light-main-color-1 dark:bg-main-color-1 px-2 py-1 text-sm">{storeTarget ? InstanceSyncService.targetLabel(storeTarget) : t("modals.instance-sync.setup.no-folder")}</span>
+                <BsmButton typeColor="primary" className="rounded-md px-3 py-1 shrink-0" withBar={false} text="modals.instance-sync.setup.choose-folder" onClick={() => choose("folder")} />
+                <BsmButton typeColor="primary" className="rounded-md px-3 py-1 shrink-0" withBar={false} text="modals.instance-sync.setup.use-drive" onClick={() => choose("gdrive")} />
             </div>
 
             {storeTarget && (

@@ -1,6 +1,7 @@
 import { Dispatch, SetStateAction, useEffect, useState } from "react";
 import SettingColorChooser from "renderer/components/settings/setting-color-chooser.component";
 import { SettingContainer } from "renderer/components/settings/setting-container.component";
+import { GoogleDriveSettings } from "renderer/components/settings/instance-sync/google-drive-settings.component";
 import { RadioItem, SettingRadioArray } from "renderer/components/settings/setting-radio-array.component";
 import { BsmButton } from "renderer/components/shared/bsm-button.component";
 import { BsmIcon, BsmIconType } from "renderer/components/svgs/bsm-icon.component";
@@ -580,6 +581,10 @@ export function SettingsPage() {
                             </li>
                         </ul>
                     </SettingContainer>
+                </SettingContainer>
+
+                <SettingContainer title="pages.settings.instance-sync-drive.title" description="pages.settings.instance-sync-drive.description">
+                    <GoogleDriveSettings />
                 </SettingContainer>
 
                 <SettingContainer title="pages.settings.language.title" description="pages.settings.language.description">

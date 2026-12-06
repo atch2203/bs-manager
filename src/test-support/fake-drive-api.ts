@@ -97,7 +97,7 @@ export class FakeDriveApi implements DriveApi {
         let parent = this.rootId;
         let node: Node | undefined;
         for (const seg of path.split("/")) {
-            node = this.childrenOf(parent).filter(n => n.name === seg).sort((a, b) => b.modified - a.modified)[0];
+            [node] = this.childrenOf(parent).filter(n => n.name === seg).sort((a, b) => b.modified - a.modified);
             if (!node) { return undefined; }
             parent = node.id;
         }

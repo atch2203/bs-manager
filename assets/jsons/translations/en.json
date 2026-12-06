@@ -238,6 +238,26 @@
             "recommended-tooltip": "Most modable version"
         },
         "settings": {
+            "instance-sync-drive": {
+                "title": "Instance sync: Google Drive",
+                "description": "Sync instances through your Google Drive. Uses your own Google OAuth client; use the same client ID and secret on every PC.",
+                "setup-title": "How to get a client ID and secret",
+                "setup-steps": {
+                    "1": "Open console.cloud.google.com and create a project.",
+                    "2": "APIs & Services → Library: enable \"Google Drive API\".",
+                    "3": "Google Auth Platform (OAuth consent screen): audience External, add the scope …/auth/drive.file, then Publish the app (otherwise sign-ins expire every 7 days).",
+                    "4": "Clients (Credentials): create an OAuth client ID of type \"Desktop app\".",
+                    "5": "Paste its client ID and client secret below, then sign in. Use the same client on every PC: BS Manager only sees Drive files created by that client."
+                },
+                "client-id": "Client ID",
+                "client-secret": "Client secret",
+                "save-client": "Save client",
+                "signed-in-as": "Signed in as {email}",
+                "signed-out": "Not signed in to Google Drive.",
+                "insecure-storage": "No system keyring was found: your Google sign-in is stored unencrypted on this PC.",
+                "sign-in": "Sign in with Google",
+                "sign-out": "Sign out"
+            },
             "steam-and-oculus": {
                 "title": "Steam & Oculus",
                 "description": "Logging out will allow you to switch accounts on the next Beat Saber download.",
@@ -400,6 +420,46 @@
                 "sync-zip-game-mismatch": {
                     "title": "Different game version",
                     "msg": "This zip is for another Beat Saber version. Use \"Download as new version\" instead."
+                },
+                "drive-signed-in": {
+                    "title": "Signed in to Google Drive",
+                    "msg": "You can now choose Google Drive when syncing an instance."
+                },
+                "moved": {
+                    "title": "Instance moved",
+                    "msg": "The instance now syncs with its new location. On your other PCs, use Sync settings → Change folder to point there too."
+                },
+                "sync-drive-auth": {
+                    "title": "Google Drive sign-in needed",
+                    "msg": "Sign in again in Settings → Instance sync: Google Drive."
+                },
+                "sync-drive-auth-timeout": {
+                    "title": "Google sign-in not finished",
+                    "msg": "The browser sign-in was not completed in time. Try again."
+                },
+                "sync-drive-not-configured": {
+                    "title": "Google Drive not set up",
+                    "msg": "Add your Google OAuth client ID and secret in Settings → Instance sync: Google Drive."
+                },
+                "sync-drive-account-mismatch": {
+                    "title": "Different Google account",
+                    "msg": "This instance is in another Google account's Drive. Sign in with that account."
+                },
+                "sync-drive-client-mismatch": {
+                    "title": "Different Google OAuth client",
+                    "msg": "This instance was synced with another OAuth client ID. Use the same client ID and secret as your other PCs."
+                },
+                "sync-target-has-instance": {
+                    "title": "Already there",
+                    "msg": "That location already holds this instance. Change the folder without moving instead."
+                },
+                "sync-drive-error": {
+                    "title": "Google Drive error",
+                    "msg": "Google Drive returned an error. Check the logs for details."
+                },
+                "sync-invalid-target": {
+                    "title": "Invalid sync location",
+                    "msg": "The saved sync location is not valid. Change it in Sync settings."
                 },
                 "sync-invalid-zip": {
                     "title": "Not a sync export",
@@ -921,6 +981,8 @@
                     "never": "never",
                     "folder": "Sync folder",
                     "change-folder": "Change folder",
+                    "use-drive": "Use Google Drive",
+                    "move": "Upload this instance there (move). Leave unticked if it is already there, e.g. another PC moved it.",
                     "excludes": "Extra excluded paths",
                     "excludes-help": "One path per line, relative to the game folder. End a folder with \"/\". Changes on these paths are never synced.",
                     "default-excludes": "Always excluded:",
@@ -968,6 +1030,7 @@
                 "description": "Pick a folder your sync client (OneDrive, Dropbox, Syncthing…) keeps in sync between your PCs.",
                 "no-folder": "No folder selected",
                 "choose-folder": "Choose folder",
+                "use-drive": "Use Google Drive",
                 "create-title": "Upload this version as a new instance",
                 "create": "Create",
                 "existing-title": "Instances in this folder",

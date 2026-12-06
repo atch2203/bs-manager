@@ -78,7 +78,7 @@ describe("renderer InstanceSyncService", () => {
         expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: expect.objectContaining({ version }) }));
     });
 
-    it.each(["sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest", "sync-store-unavailable", "sync-remote-missing", "sync-unsupported-version", "sync-not-linked", "sync-zip-game-mismatch"])(
+    it.each(["sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest", "sync-store-unavailable", "sync-remote-missing", "sync-unsupported-version", "sync-not-linked", "sync-zip-game-mismatch", "sync-drive-auth", "sync-drive-auth-timeout", "sync-drive-not-configured", "sync-drive-account-mismatch", "sync-drive-client-mismatch", "sync-target-has-instance", "sync-drive-error"])(
         "shows a specific message for %s", async code => {
             const sendV2 = jest.fn(() => throwError(() => new CustomError("x", code)));
             const { service, notifications } = createService(sendV2);
@@ -505,5 +505,53 @@ describe("renderer InstanceSyncService", () => {
         modals.openModal.mockImplementation(async (modal: string) => (modal === "SyncConflictModal" ? { exitCode: 0, data: "remote" } : { exitCode: 2 }));
 
         expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+    });
+
+    describe("Google Drive", () => {
+        it("signs in and reports the account", async () => {
+            const sendV2 = jest.fn((channel: string) => (channel === "drive-sign-in" ? of({ configured: true, signedIn: true, email: "me@x", insecureStorage: false }) : of(undefined)));
+            const { service, notifications } = createService(sendV2);
+
+            const status = await service.driveSignIn();
+
+            expect(status.email).toBe("me@x");
+            expect(notifications.notifySuccess).toHaveBeenCalledTimes(1);
+        });
+
+        it("explains a failed sign-in", async () => {
+            const sendV2 = jest.fn(() => throwError(() => new CustomError("x", "sync-drive-auth-timeout")));
+            const { service, notifications } = createService(sendV2);
+
+            expect(await service.driveSignIn()).toBeNull();
+            expect(notifications.notifyWarning.mock.calls[0][0].title).toBe("notifications.instance-sync.sync-drive-auth-timeout.title");
+        });
+
+        it("resolves the Drive destination to the account's sync folder target", async () => {
+            const sendV2 = jest.fn((channel: string) => (channel === "drive-root-target" ? of("gdrive://acc/root") : of(undefined)));
+            const { service } = createService(sendV2);
+
+            expect(await service.pickTarget("gdrive")).toBe("gdrive://acc/root");
+        });
+
+        it("moves the instance when settings ask to move it", async () => {
+            const info = { linked: true, status: "in-sync", storeTarget: "/old", launchMode: "ask", extraExcludes: [] as string[] };
+            const sendV2 = jest.fn((channel: string) => {
+                if (channel === "sync-get-info") { return of(info); }
+                if (channel === "sync-move-to-target") { return of({ current: 1, total: 1, data: {} }); }
+                return of(undefined);
+            });
+            const { service, modals } = createService(sendV2);
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: { mode: "ask", storeTarget: "gdrive://acc/root", extraExcludes: [], move: true } });
+
+            await service.openSettings(version);
+
+            expect(sendV2).toHaveBeenCalledWith("sync-move-to-target", { version, storeTarget: "gdrive://acc/root" });
+            expect(sendV2).not.toHaveBeenCalledWith("sync-set-store-target", expect.anything());
+        });
+
+        it("labels Drive targets", () => {
+            expect(InstanceSyncService.targetLabel("gdrive://acc/root")).toBe("Google Drive");
+            expect(InstanceSyncService.targetLabel("/home/me/sync")).toBe("/home/me/sync");
+        });
     });
 });

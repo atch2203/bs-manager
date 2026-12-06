@@ -12,6 +12,7 @@ import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import type { LaunchSyncMode, SyncInfo, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
 import type { ConflictReport } from "main/services/instance-sync/conflict-report";
+import type { DriveAuthStatus } from "main/services/instance-sync/google-drive-auth.service";
 import { IpcService } from "./ipc.service";
 import { ModalExitCode, ModalService } from "./modale.service";
 import { NotificationService } from "./notification.service";
@@ -112,6 +113,14 @@ export class InstanceSyncService {
             case "sync-invalid-exclude":
             case "sync-invalid-zip":
             case "sync-zip-game-mismatch":
+            case "sync-drive-auth":
+            case "sync-drive-auth-timeout":
+            case "sync-drive-not-configured":
+            case "sync-drive-account-mismatch":
+            case "sync-drive-client-mismatch":
+            case "sync-target-has-instance":
+            case "sync-drive-error":
+            case "sync-invalid-target":
                 logRenderError("Instance sync refused", error);
                 this.notifications.notifyWarning({ title: `${NOTIF}.${code}.title`, desc: `${NOTIF}.${code}.msg` });
                 return;
@@ -279,6 +288,60 @@ export class InstanceSyncService {
         }
     }
 
+    /** Human label for a sync target: "Google Drive" or the folder path. */
+    public static targetLabel(storeTarget: string): string {
+        return storeTarget?.startsWith("gdrive://") ? "Google Drive" : storeTarget;
+    }
+
+    // === Google Drive === //
+
+    public driveStatus(): Promise<DriveAuthStatus> {
+        return lastValueFrom(this.ipc.sendV2("drive-get-status"));
+    }
+
+    public async driveSetClient(clientId: string, clientSecret: string): Promise<DriveAuthStatus | null> {
+        try {
+            return await lastValueFrom(this.ipc.sendV2("drive-set-client", { clientId, clientSecret }));
+        } catch (e) {
+            await this.handleError(null, e);
+            return null;
+        }
+    }
+
+    public async driveSignIn(): Promise<DriveAuthStatus | null> {
+        try {
+            const status = await lastValueFrom(this.ipc.sendV2("drive-sign-in"));
+            this.notifications.notifySuccess({ title: `${NOTIF}.drive-signed-in.title`, desc: `${NOTIF}.drive-signed-in.msg` });
+            return status;
+        } catch (e) {
+            await this.handleError(null, e);
+            return null;
+        }
+    }
+
+    public async driveSignOut(): Promise<DriveAuthStatus | null> {
+        try {
+            return await lastValueFrom(this.ipc.sendV2("drive-sign-out"));
+        } catch (e) {
+            await this.handleError(null, e);
+            return null;
+        }
+    }
+
+    /** Ask for a destination: a folder on this PC, or the signed-in account's Google Drive sync folder. */
+    public async pickTarget(kind: "folder" | "gdrive", defaultPath?: string): Promise<string | null> {
+        if (kind === "gdrive") {
+            try {
+                return await lastValueFrom(this.ipc.sendV2("drive-root-target"));
+            } catch (e) {
+                await this.handleError(null, e);
+                return null;
+            }
+        }
+        const res = await lastValueFrom(this.ipc.sendV2("choose-folder", { defaultPath })).catch((): null => null);
+        return res && !res.canceled && res.filePaths?.length ? res.filePaths[0] : null;
+    }
+
     public getSyncInfo(version: BSVersion): Promise<SyncInfo> {
         return lastValueFrom(this.ipc.sendV2("sync-get-info", version));
     }
@@ -294,7 +357,12 @@ export class InstanceSyncService {
                 return;
             }
             if (res.data.storeTarget && res.data.storeTarget !== info.storeTarget) {
-                await lastValueFrom(this.ipc.sendV2("sync-set-store-target", { version, storeTarget: res.data.storeTarget }), { defaultValue: undefined });
+                if (res.data.move) {
+                    await this.run(this.ipc.sendV2("sync-move-to-target", { version, storeTarget: res.data.storeTarget }));
+                    this.notifications.notifySuccess({ title: `${NOTIF}.moved.title`, desc: `${NOTIF}.moved.msg` });
+                } else {
+                    await lastValueFrom(this.ipc.sendV2("sync-set-store-target", { version, storeTarget: res.data.storeTarget }), { defaultValue: undefined });
+                }
             }
             await lastValueFrom(this.ipc.sendV2("sync-set-launch-mode", { version, mode: res.data.mode }), { defaultValue: undefined });
             const excludes = res.data.extraExcludes ?? info.extraExcludes;

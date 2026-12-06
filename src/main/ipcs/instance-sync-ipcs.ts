@@ -1,6 +1,6 @@
 import { from } from "rxjs";
 import { IpcService } from "../services/ipc.service";
-import { getInstanceSyncService } from "../services/instance-sync/instance-sync.wiring";
+import { getDriveRootTarget, getGoogleDriveAuth, getInstanceSyncService } from "../services/instance-sync/instance-sync.wiring";
 
 const ipc = IpcService.getInstance();
 
@@ -74,4 +74,28 @@ ipc.on("sync-read-zip", (zipPath, reply) => {
 
 ipc.on("sync-import-zip", (args, reply) => {
     reply(getInstanceSyncService().importZip(args));
+});
+
+ipc.on("sync-move-to-target", (args, reply) => {
+    reply(getInstanceSyncService().moveToTarget(args.version, args.storeTarget));
+});
+
+ipc.on("drive-get-status", (_, reply) => {
+    reply(from(getGoogleDriveAuth().getStatus()));
+});
+
+ipc.on("drive-set-client", (args, reply) => {
+    reply(from(getGoogleDriveAuth().setClient(args.clientId, args.clientSecret).then(() => getGoogleDriveAuth().getStatus())));
+});
+
+ipc.on("drive-sign-in", (_, reply) => {
+    reply(from(getGoogleDriveAuth().signIn()));
+});
+
+ipc.on("drive-sign-out", (_, reply) => {
+    reply(from(getGoogleDriveAuth().signOut().then(() => getGoogleDriveAuth().getStatus())));
+});
+
+ipc.on("drive-root-target", (_, reply) => {
+    reply(from(getDriveRootTarget()));
 });
