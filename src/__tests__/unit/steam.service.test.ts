@@ -35,6 +35,11 @@ const linuxRuntime: ProcessFixture = {
     name: "steam-runtime-launcher-service",
     cmd: "/home/player/.steam/steam/ubuntu12_32/steam-runtime-launcher-service --alongside-steam",
 };
+const newerLinuxRuntime: ProcessFixture = {
+    pid: 415,
+    name: "x86_64-linux-gnu-srt-launcher-service",
+    cmd: "/home/player/.local/share/Steam/steamrt64/pv-runtime/steam-runtime-steamrt/pressure-vessel/libexec/steam-runtime-tools-0/x86_64-linux-gnu-srt-launcher-service --alongside-steam",
+};
 const armSteam: ProcessFixture = {
     pid: 420,
     name: "steam",
@@ -135,6 +140,13 @@ describe.each(["x64", "ia32"])("Steam process discovery on Linux %s", arch => {
         expect(registryList).not.toHaveBeenCalled();
     });
 
+    it("detects the renamed launcher service of newer Steam runtimes", async () => {
+        const { service } = loadService("linux", arch, [armWebHelper, newerLinuxRuntime]);
+
+        await expect(service.isSteamRunning()).resolves.toBe(true);
+        await expect(service.getSteamPid()).resolves.toBe(newerLinuxRuntime.pid);
+    });
+
     it("reports no Steam process when only an ARM64 client is present", async () => {
         const { service } = loadService("linux", arch, [armSteam, armWebHelper]);
 
@@ -148,7 +160,7 @@ describe.each(["x64", "ia32"])("Steam process discovery on Linux %s", arch => {
         await expect(service.isSteamRunning()).resolves.toBe(true);
         await expect(service.getSteamPid()).resolves.toBe(linuxRuntime.pid);
         expect(exec).toHaveBeenCalledWith(
-            expect.stringMatching(/^flatpak-spawn --host\s+ps awwxo pid,args \| grep "\[s\]team-runtime-launcher-service"$/),
+            expect.stringMatching(/^flatpak-spawn --host\s+ps awwxo pid,args \| grep "\[l\]auncher-service --alongside-steam"$/),
             expect.anything(),
             expect.any(Function)
         );

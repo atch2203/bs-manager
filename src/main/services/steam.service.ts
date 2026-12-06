@@ -29,7 +29,9 @@ function steamProcessRule(platform: NodeJS.Platform, arch: string): SteamProcess
     }
     if (platform === "linux") {
         return {
-            query: { commandLine: "steam-runtime-launcher-service" },
+            // Older runtimes name it "steam-runtime-launcher-service", newer ones "x86_64-linux-gnu-srt-launcher-service";
+            // both run with --alongside-steam (same fix as upstream PR #1164)
+            query: { commandLine: "launcher-service --alongside-steam" },
             pick: processes => processes[0],
             requiresActiveUser: false,
         };
