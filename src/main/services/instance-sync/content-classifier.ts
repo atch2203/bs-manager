@@ -16,9 +16,10 @@ export async function classifyInstance(files: ScannedFile[], resolvers: Fetchabl
     const contentFiles = files.filter(f => isContentPath(f.path));
 
     const [mods, maps, models] = await Promise.all([
-        resolvers.matchMods(contentFiles),
-        resolvers.matchMaps(contentFiles),
-        resolvers.matchModels(contentFiles),
+        // Resolvers see every file: a mod (e.g. BSIPA) can own files outside content roots
+        resolvers.matchMods(files),
+        resolvers.matchMaps(files),
+        resolvers.matchModels(files),
     ]);
 
     const claimed = new Set([...mods.claimedPaths, ...maps.claimedPaths, ...models.claimedPaths]);
