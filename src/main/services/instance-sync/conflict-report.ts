@@ -63,6 +63,12 @@ function item(key: string, local: Entry | undefined, remote: Entry | undefined, 
     return result;
 }
 
+/** Without a base: how one side differs from the other. */
+function sideChange(side: Entry | undefined, other: Entry | undefined): ConflictChange {
+    if (!side) { return "removed"; }
+    return other ? "changed" : "added";
+}
+
 /** Information-only view of what differs between this PC and the sync folder, relative to their last common sync. */
 export function buildConflictReport(base: ManifestContent | null, local: ManifestContent, remote: ManifestContent): ConflictReport {
     const baseEntries = base ? entries(base) : null;
@@ -78,7 +84,7 @@ export function buildConflictReport(base: ManifestContent | null, local: Manifes
 
         if (!baseEntries) {
             if (l?.value === r?.value) { continue; }
-            report.both.push(item(key, l, r, l ? (r ? "changed" : "added") : "removed", r ? (l ? "changed" : "added") : "removed"));
+            report.both.push(item(key, l, r, sideChange(l, r), sideChange(r, l)));
             continue;
         }
 

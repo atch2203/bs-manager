@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
 import { pathExists } from "fs-extra";
@@ -140,5 +140,31 @@ describe("FolderSyncStore", () => {
         await writeFile(path.join(root, "id-1", "manifest.json"), "{\"schemaVersion\": 1, \"inst");
 
         await expect(store.readManifest("id-1")).rejects.toMatchObject({ code: "sync-remote-still-syncing" });
+    });
+
+    it("reads a history manifest", async () => {
+        await store.archiveToHistory("id-1", "r1", [], manifest("id-1"));
+
+        expect(await store.readHistoryManifest("id-1", "r1")).toEqual(manifest("id-1"));
+        expect(await store.readHistoryManifest("id-1", "nope")).toBeNull();
+    });
+
+    it("hasFile trusts the hash cache while size and mtime are unchanged", async () => {
+        const entries = new Map<string, string>();
+        const cache = {
+            get: (p: string, s: number, m: number) => entries.get(`${p}|${s}|${m}`),
+            set: (p: string, s: number, m: number, h: string) => { entries.set(`${p}|${s}|${m}`, h); },
+        };
+        const cached = new FolderSyncStore(root, { hashCache: cache });
+        await cached.writeFile("id-1", "UserData/cfg.json", await srcFile("cfg", "cfg"));
+        const remotePath = path.join(root, "id-1", "files", "UserData", "cfg.json");
+        const st = await stat(remotePath);
+        cache.set(remotePath, st.size, st.mtimeMs, "seeded");
+
+        expect(await cached.hasFile("id-1", "UserData/cfg.json", { sha256: "seeded", size: 3 })).toBe(true);
+
+        await utimes(remotePath, new Date(), new Date(Date.now() + 5000));
+        expect(await cached.hasFile("id-1", "UserData/cfg.json", { sha256: "seeded", size: 3 })).toBe(false);
+        expect(await cached.hasFile("id-1", "UserData/cfg.json", { sha256: sha256("cfg"), size: 3 })).toBe(true);
     });
 });

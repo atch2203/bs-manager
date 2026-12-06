@@ -1,4 +1,5 @@
 import path from "path";
+import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { app } from "electron";
 import { BSVersion } from "shared/bs-version.interface";
 import { BSLocalVersionService } from "../bs-local-version.service";
@@ -11,6 +12,7 @@ import { BeatSaverService } from "../thrid-party/beat-saver/beat-saver.service";
 import { ModelSaberService } from "../thrid-party/model-saber/model-saber.service";
 import { createFetchableResolvers } from "./fetchable-resolvers";
 import { FolderSyncStore } from "./folder-sync-store";
+import { HashCache } from "./instance-scanner";
 import { InstanceSyncDeps, InstanceSyncService } from "./instance-sync.service";
 import { PullPorts } from "./pull-executor";
 import { createPullPorts } from "./pull-ports";
@@ -21,6 +23,33 @@ import { SyncStateRepository } from "./sync-state.repository";
 const BEATSAVER_PROBE_URL = "https://api.beatsaver.com/maps/latest?pageSize=1";
 const MODELSABER_PROBE_URL = "https://modelsaber.com/api/v2/get.php?start=0&end=1";
 
+/**
+ * Hashes of files in sync folders, keyed by path + size + mtime, so launch-time status checks
+ * do not re-hash an unchanged remote. Loaded once, written back shortly after changes.
+ */
+function createRemoteHashCache(filePath: string): HashCache {
+    let entries: Record<string, string> = {};
+    try {
+        entries = JSON.parse(readFileSync(filePath, "utf-8"));
+    } catch {
+        entries = {};
+    }
+    let saveTimer: NodeJS.Timeout | null = null;
+    const key = (p: string, size: number, mtimeMs: number) => `${p}|${size}|${mtimeMs}`;
+    return {
+        get: (p, size, mtimeMs) => entries[key(p, size, mtimeMs)],
+        set: (p, size, mtimeMs, sha256) => {
+            entries[key(p, size, mtimeMs)] = sha256;
+            if (saveTimer) { return; }
+            saveTimer = setTimeout(() => {
+                saveTimer = null;
+                mkdirSync(path.dirname(filePath), { recursive: true });
+                writeFileSync(filePath, JSON.stringify(entries));
+            }, 1000);
+        },
+    };
+}
+
 /** Real BS Manager services behind the InstanceSyncService ports. */
 function createDefaultDeps(): InstanceSyncDeps {
     const versions = BSLocalVersionService.getInstance();
@@ -30,6 +59,7 @@ function createDefaultDeps(): InstanceSyncDeps {
     const beatSaver = BeatSaverService.getInstance();
     const modelSaber = ModelSaberService.getInstance();
 
+    const remoteHashCache = createRemoteHashCache(path.join(app.getPath("userData"), "instance-sync", "remote-hash-cache.json"));
     const request = RequestService.getInstance();
     const beatModsApi = BeatModsApiService.getInstance();
 
@@ -55,7 +85,7 @@ function createDefaultDeps(): InstanceSyncDeps {
     return {
         versions,
         state: new SyncStateRepository(ConfigurationService.getInstance()),
-        createStore: storeTarget => new FolderSyncStore(storeTarget),
+        createStore: storeTarget => new FolderSyncStore(storeTarget, { hashCache: remoteHashCache }),
         createResolvers: (version, root) => createFetchableResolvers(root, {
             mods: {
                 getInstalledMods: () => mods.getInstalledMods(version),

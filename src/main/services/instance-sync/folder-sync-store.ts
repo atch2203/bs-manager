@@ -2,6 +2,7 @@ import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 
 import path from "path";
 import { hashFile } from "main/helpers/fs.helpers";
 import { InstanceIndex, InstanceIndexEntry, ManifestFileEntry, SyncManifest } from "./sync-manifest.model";
+import { HashCache } from "./instance-scanner";
 import { RemoteStillSyncingError } from "./sync-errors";
 import { SyncStore } from "./sync-store.interface";
 
@@ -53,7 +54,7 @@ async function readJson<T>(filePath: string): Promise<T | null> {
 }
 
 export class FolderSyncStore implements SyncStore {
-    constructor(private readonly rootPath: string) {}
+    constructor(private readonly rootPath: string, private readonly opts: { hashCache?: HashCache } = {}) {}
 
     private instanceDir(instanceId: string): string {
         return path.join(this.rootPath, instanceId);
@@ -77,6 +78,10 @@ export class FolderSyncStore implements SyncStore {
         return readJson<SyncManifest>(path.join(this.instanceDir(instanceId), MANIFEST_FILE));
     }
 
+    public readHistoryManifest(instanceId: string, revision: string): Promise<SyncManifest | null> {
+        return readJson<SyncManifest>(path.join(this.instanceDir(instanceId), "history", revision, MANIFEST_FILE));
+    }
+
     public writeManifest(manifest: SyncManifest): Promise<void> {
         return writeJsonAtomic(path.join(this.instanceDir(manifest.instanceId), MANIFEST_FILE), manifest);
     }
@@ -98,7 +103,12 @@ export class FolderSyncStore implements SyncStore {
         if (!st?.isFile() || st.size !== expected.size) {
             return false;
         }
-        return (await hashFile(p, "sha256")) === expected.sha256;
+        let sha256 = this.opts.hashCache?.get(p, st.size, st.mtimeMs);
+        if (!sha256) {
+            sha256 = await hashFile(p, "sha256");
+            this.opts.hashCache?.set(p, st.size, st.mtimeMs, sha256);
+        }
+        return sha256 === expected.sha256;
     }
 
     public async removeFile(instanceId: string, manifestPath: string): Promise<void> {

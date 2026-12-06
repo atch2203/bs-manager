@@ -10,6 +10,8 @@ export interface SyncStore {
 
     /** null when absent; rejects with RemoteStillSyncingError when present but unreadable (partially synced). */
     readManifest(instanceId: string): Promise<SyncManifest | null>;
+    /** Manifest of an earlier revision kept in history/<revision>/; null when absent. */
+    readHistoryManifest(instanceId: string, revision: string): Promise<SyncManifest | null>;
     /** Must be atomic: readers never see a partially written manifest. */
     writeManifest(manifest: SyncManifest): Promise<void>;
 
