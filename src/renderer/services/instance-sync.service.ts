@@ -1,10 +1,14 @@
 import { lastValueFrom, Observable } from "rxjs";
 import { logRenderError } from "renderer";
 import { SyncConflictModal } from "renderer/components/modal/modal-types/instance-sync/sync-conflict-modal.component";
+import { PrePullModal } from "renderer/components/modal/modal-types/instance-sync/pre-pull-modal.component";
+import { PushAfterExitModal } from "renderer/components/modal/modal-types/instance-sync/push-after-exit-modal.component";
+import { SyncSettingsModal } from "renderer/components/modal/modal-types/instance-sync/sync-settings-modal.component";
 import { SyncSetupModal, SyncSetupResult } from "renderer/components/modal/modal-types/instance-sync/sync-setup-modal.component";
 import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
-import type { SyncStatus } from "main/services/instance-sync/sync-manifest.model";
+import type { LaunchSyncMode, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
+import type { ConflictReport } from "main/services/instance-sync/conflict-report";
 import { IpcService } from "./ipc.service";
 import { ModalExitCode, ModalService } from "./modale.service";
 import { NotificationService } from "./notification.service";
@@ -74,16 +78,115 @@ export class InstanceSyncService {
     }
 
     private async resolveConflictFlow(version: BSVersion): Promise<void> {
-        const res = await this.modals.openModal(SyncConflictModal, { data: version });
+        await this.conflictFlow(version, false);
+    }
+
+    /** Show what differs, let the user keep one side (or launch without syncing when allowed). */
+    private async conflictFlow(version: BSVersion, allowLaunch: boolean): Promise<"resolved" | "launch" | "cancel"> {
+        const report = await lastValueFrom(this.ipc.sendV2("sync-describe-conflict", version)).catch((): ConflictReport => null);
+        const res = await this.modals.openModal(SyncConflictModal, { data: { version, report, allowLaunch } });
         if (res.exitCode !== ModalExitCode.COMPLETED) {
-            return;
+            return "cancel";
+        }
+        if (res.data === "launch") {
+            return "launch";
         }
         try {
             await this.run(this.ipc.sendV2("sync-resolve-conflict", { version, keep: res.data }));
             this.notifications.notifySuccess({ title: `${NOTIF}.resolved.title`, desc: `${NOTIF}.resolved.msg` });
         } catch (e) {
-            await this.handleError(version, e);
+            logRenderError("Resolving sync conflict failed", e);
+            this.notifications.notifyError({ title: `${NOTIF}.error.title`, desc: `${NOTIF}.error.msg` });
         }
+        return "resolved";
+    }
+
+    /** Mode and status for the launch hooks; null when this version does not sync around launches. */
+    private async launchContext(version: BSVersion): Promise<{ mode: LaunchSyncMode; status: SyncStatus } | null> {
+        const mode = await lastValueFrom(this.ipc.sendV2("sync-get-launch-mode", version));
+        if (!mode || mode === "off") {
+            return null;
+        }
+        const status = await lastValueFrom(this.ipc.sendV2("sync-get-status", version));
+        return { mode, status };
+    }
+
+    /** Runs before a launch from the BS Manager window. Never blocks play because of a sync problem. */
+    public async beforeLaunch(version: BSVersion): Promise<{ launch: boolean; version: BSVersion }> {
+        const go = (v: BSVersion = version) => ({ launch: true, version: v });
+        let context: { mode: LaunchSyncMode; status: SyncStatus } | null;
+        try {
+            context = await this.launchContext(version);
+        } catch (e) {
+            logRenderError("Sync check before launch failed", e);
+            this.notifications.notifyWarning({ title: `${NOTIF}.launch-check-failed.title`, desc: `${NOTIF}.launch-check-failed.msg` });
+            return go();
+        }
+        if (!context) {
+            return go();
+        }
+
+        switch (context.status) {
+            case "remote-syncing":
+                this.notifications.notifyInfo({ title: `${NOTIF}.still-syncing.title`, desc: `${NOTIF}.still-syncing.msg` });
+                return go();
+            case "remote-changed": {
+                if (context.mode === "ask") {
+                    const res = await this.modals.openModal(PrePullModal, { data: version });
+                    if (res.exitCode !== ModalExitCode.COMPLETED) {
+                        return { launch: false, version };
+                    }
+                    if (res.data === "skip") {
+                        return go();
+                    }
+                }
+                return go((await this.pull(version)) ?? version);
+            }
+            case "conflict": {
+                const outcome = await this.conflictFlow(version, true);
+                return outcome === "cancel" ? { launch: false, version } : go();
+            }
+            default:
+                return go();
+        }
+    }
+
+    /** Runs after a game launched from the BS Manager window has exited. */
+    public async afterExit(version: BSVersion): Promise<void> {
+        let context: { mode: LaunchSyncMode; status: SyncStatus } | null;
+        try {
+            context = await this.launchContext(version);
+        } catch (e) {
+            logRenderError("Sync check after exit failed", e);
+            this.notifications.notifyWarning({ title: `${NOTIF}.launch-check-failed.title`, desc: `${NOTIF}.launch-check-failed.msg` });
+            return;
+        }
+        if (!context) {
+            return;
+        }
+
+        if (context.status === "local-changed") {
+            if (context.mode === "ask") {
+                const res = await this.modals.openModal(PushAfterExitModal, { data: version });
+                if (res.exitCode !== ModalExitCode.COMPLETED || res.data !== "push") {
+                    return;
+                }
+            }
+            await this.push(version);
+            return;
+        }
+        if (context.status === "conflict") {
+            await this.conflictFlow(version, false);
+        }
+    }
+
+    public async openSettings(version: BSVersion): Promise<void> {
+        const current = await lastValueFrom(this.ipc.sendV2("sync-get-launch-mode", version)).catch((): LaunchSyncMode => null);
+        const res = await this.modals.openModal(SyncSettingsModal, { data: current ?? "ask" });
+        if (res.exitCode !== ModalExitCode.COMPLETED || !res.data) {
+            return;
+        }
+        await lastValueFrom(this.ipc.sendV2("sync-set-launch-mode", { version, mode: res.data }), { defaultValue: undefined });
     }
 
     public getStatus(version: BSVersion): Promise<SyncStatus | null> {

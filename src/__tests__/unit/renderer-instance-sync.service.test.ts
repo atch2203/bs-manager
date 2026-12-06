@@ -13,6 +13,9 @@ jest.mock("renderer/services/notification.service", () => ({ NotificationService
 jest.mock("renderer/services/progress-bar.service", () => ({ ProgressBarService: { getInstance: jest.fn() } }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/sync-conflict-modal.component", () => ({ SyncConflictModal: "SyncConflictModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/sync-setup-modal.component", () => ({ SyncSetupModal: "SyncSetupModal" }));
+jest.mock("renderer/components/modal/modal-types/instance-sync/pre-pull-modal.component", () => ({ PrePullModal: "PrePullModal" }));
+jest.mock("renderer/components/modal/modal-types/instance-sync/push-after-exit-modal.component", () => ({ PushAfterExitModal: "PushAfterExitModal" }));
+jest.mock("renderer/components/modal/modal-types/instance-sync/sync-settings-modal.component", () => ({ SyncSettingsModal: "SyncSettingsModal" }));
 
 const version: BSVersion = { BSVersion: "1.40.8" };
 
@@ -36,7 +39,7 @@ describe("renderer InstanceSyncService", () => {
 
         await service.push(version);
 
-        expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: version }));
+        expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: expect.objectContaining({ version }) }));
     });
 
     it("warns once when a pull reports missing upstream items", async () => {
@@ -66,7 +69,7 @@ describe("renderer InstanceSyncService", () => {
 
         await service.pull(version);
 
-        expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: version }));
+        expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: expect.objectContaining({ version }) }));
     });
 
     it.each(["sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest"])(
@@ -79,4 +82,113 @@ describe("renderer InstanceSyncService", () => {
             const shown = [...notifications.notifyWarning.mock.calls, ...notifications.notifyError.mock.calls].map(c => c[0].title);
             expect(shown).toEqual([`notifications.instance-sync.${code}.title`]);
         });
+
+    describe("beforeLaunch", () => {
+        const report = { hasBase: true, both: [] as unknown[], localOnly: [] as unknown[], remoteOnly: [] as unknown[] };
+        const pulled: BSVersion = { BSVersion: "1.40.8", name: "T (2)" };
+
+        function scenario(mode: string | null, status: string | Error, opts: { pullFails?: boolean } = {}) {
+            const sendV2 = jest.fn((channel: string) => {
+                switch (channel) {
+                    case "sync-get-launch-mode": return of(mode);
+                    case "sync-get-status": return status instanceof Error ? throwError(() => status) : of(status);
+                    case "sync-pull": return opts.pullFails
+                        ? throwError(() => new CustomError("x", "sync-upstream-unreachable"))
+                        : of({ current: 1, total: 1, data: { version: pulled, manifest: {}, missingUpstream: [] } });
+                    case "sync-describe-conflict": return of(report);
+                    default: return of({ current: 1, total: 1 });
+                }
+            });
+            return { sendV2, ...createService(sendV2) };
+        }
+
+        it.each([[null], ["off"]])("launches without syncing when mode is %s", async mode => {
+            const { service, sendV2 } = scenario(mode, "remote-changed");
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+            expect(sendV2).not.toHaveBeenCalledWith("sync-pull", expect.anything());
+        });
+
+        it.each([["in-sync"], ["local-changed"]])("launches directly when status is %s", async status => {
+            const { service, modals } = scenario("ask", status);
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+            expect(modals.openModal).not.toHaveBeenCalled();
+        });
+
+        it("launches with an info notice while the remote is syncing", async () => {
+            const { service, notifications } = scenario("ask", "remote-syncing");
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+            expect(notifications.notifyInfo).toHaveBeenCalledTimes(1);
+        });
+
+        it("asks, pulls and launches the version the pull returned", async () => {
+            const { service, modals, sendV2 } = scenario("ask", "remote-changed");
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: "pull" });
+
+            const result = await service.beforeLaunch(version);
+
+            expect(modals.openModal).toHaveBeenCalledWith("PrePullModal", expect.anything());
+            expect(sendV2).toHaveBeenCalledWith("sync-pull", version);
+            expect(result).toEqual({ launch: true, version: pulled });
+        });
+
+        it("launches without pulling when the user skips", async () => {
+            const { service, modals, sendV2 } = scenario("ask", "remote-changed");
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: "skip" });
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+            expect(sendV2).not.toHaveBeenCalledWith("sync-pull", expect.anything());
+        });
+
+        it("does not launch when the user cancels the pull prompt", async () => {
+            const { service, sendV2 } = scenario("ask", "remote-changed");
+
+            expect((await service.beforeLaunch(version)).launch).toBe(false);
+            expect(sendV2).not.toHaveBeenCalledWith("sync-pull", expect.anything());
+        });
+
+        it("pulls without asking in auto mode", async () => {
+            const { service, modals } = scenario("auto", "remote-changed");
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version: pulled });
+            expect(modals.openModal).not.toHaveBeenCalled();
+        });
+
+        it("launches the original version when the pull fails", async () => {
+            const { service } = scenario("auto", "remote-changed", { pullFails: true });
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+        });
+
+        it.each([["ask"], ["auto"]])("shows the conflict window with details in %s mode", async mode => {
+            const { service, modals } = scenario(mode, "conflict");
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: "launch" });
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+            expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", { data: { version, report, allowLaunch: true } });
+        });
+
+        it("does not launch when the conflict window is cancelled", async () => {
+            const { service } = scenario("auto", "conflict");
+
+            expect((await service.beforeLaunch(version)).launch).toBe(false);
+        });
+
+        it("resolves the conflict then launches", async () => {
+            const { service, modals, sendV2 } = scenario("ask", "conflict");
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: "local" });
+
+            expect((await service.beforeLaunch(version)).launch).toBe(true);
+            expect(sendV2).toHaveBeenCalledWith("sync-resolve-conflict", { version, keep: "local" });
+        });
+
+        it("warns and launches when the status check fails", async () => {
+            const { service, notifications } = scenario("ask", new Error("sync folder missing"));
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+            expect(notifications.notifyWarning).toHaveBeenCalledTimes(1);
+        });
+    });
 });
