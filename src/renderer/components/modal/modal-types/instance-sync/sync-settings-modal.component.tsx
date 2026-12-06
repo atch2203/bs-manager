@@ -15,8 +15,8 @@ export const SyncSettingsModal: ModalComponent<LaunchSyncMode, LaunchSyncMode> =
             <h1 className="text-3xl uppercase tracking-wide w-full text-center">{t("modals.instance-sync.settings.title")}</h1>
             <p className="mt-3 font-bold">{t("modals.instance-sync.settings.launch-mode")}</p>
             {MODES.map(m => (
-                <label key={m} className="flex items-start gap-2 mt-2 cursor-pointer">
-                    <input type="radio" name="launch-mode" className="mt-1" checked={mode === m} onChange={() => setMode(m)} />
+                <label key={m} htmlFor={`launch-mode-${m}`} className="flex items-start gap-2 mt-2 cursor-pointer">
+                    <input id={`launch-mode-${m}`} type="radio" name="launch-mode" className="mt-1" checked={mode === m} onChange={() => setMode(m)} />
                     <span>
                         <span className="block">{t(`modals.instance-sync.settings.modes.${m}.title`)}</span>
                         <span className="block text-sm opacity-70">{t(`modals.instance-sync.settings.modes.${m}.desc`)}</span>

@@ -15,6 +15,9 @@ import { VrRuntimeMismatchModal } from "renderer/components/modal/modal-types/vr
 import { LaunchMods } from "shared/models/bs-launch/launch-option.interface";
 import { VrRuntime, VR_RUNTIME_WARNING_DISMISS_KEY } from "shared/models/vr-runtime.model";
 import { safeLt } from "shared/helpers/semver.helpers";
+import { InstanceSyncService } from "./instance-sync.service";
+
+const noopLog = (): void => undefined;
 
 export class BSLauncherService {
     private static instance: BSLauncherService;
@@ -24,6 +27,7 @@ export class BSLauncherService {
     private readonly config: ConfigurationService;
     private readonly theme: ThemeService;
     private readonly modals: ModalService;
+    private readonly instanceSync: InstanceSyncService;
     private launchInProgress = false;
 
     public readonly versionRunning$: BehaviorSubject<BSVersion> = new BehaviorSubject(null);
@@ -39,6 +43,7 @@ export class BSLauncherService {
         this.config = ConfigurationService.getInstance();
         this.theme = ThemeService.getInstance();
         this.modals = ModalService.getInstance();
+        this.instanceSync = InstanceSyncService.getInstance();
     }
 
     public getLaunchOptions(version: BSVersion): LaunchOption {
@@ -154,9 +159,15 @@ export class BSLauncherService {
 
     public launch(launchOptions: LaunchOption): Observable<BSLaunchEventData> {
         return this.withLaunchState(launchOptions, () => from(this.confirmVrRuntime(launchOptions)).pipe(
-            switchMap(shouldLaunch => {
-                if (!shouldLaunch) {
+            // Instance sync: may pull first (possibly into a new version folder), or cancel the launch
+            switchMap(shouldLaunch => (shouldLaunch ? from(this.instanceSync.beforeLaunch(launchOptions.version)) : EMPTY)),
+            switchMap(sync => {
+                if (!sync.launch) {
                     return EMPTY;
+                }
+                if (sync.version !== launchOptions.version) {
+                    launchOptions.version = sync.version;
+                    this.versionRunning$.next(sync.version);
                 }
 
                 // If downgraded from oculus and its not the official version
@@ -175,8 +186,25 @@ export class BSLauncherService {
                     launchOptions.admin = admin;
                 }));
             }),
-            switchMap(() => this.handleLaunchEvents(this.sendLaunch(launchOptions))),
+            switchMap(() => this.withExitSync(launchOptions, this.handleLaunchEvents(this.sendLaunch(launchOptions)))),
         ));
+    }
+
+    /** After a game that actually started has exited normally, offer to push what changed. */
+    private withExitSync(launchOptions: LaunchOption, events$: Observable<BSLaunchEventData>): Observable<BSLaunchEventData> {
+        let started = false;
+        return events$.pipe(tap({
+            next: event => {
+                if (event.type === BSLaunchEvent.BS_LAUNCHING) { started = true; }
+            },
+            complete: () => {
+                if (!started) { return; }
+                // Let the launch state settle (finalize) before sync prompts appear
+                setTimeout(() => {
+                    this.instanceSync.afterExit(launchOptions.version).catch(noopLog);
+                }, 0);
+            },
+        }));
     }
 
     public createLaunchShortcut(launchOptions: LaunchOption, steamShortcut: boolean): Observable<boolean>{

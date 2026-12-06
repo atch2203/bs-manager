@@ -191,4 +191,59 @@ describe("renderer InstanceSyncService", () => {
             expect(notifications.notifyWarning).toHaveBeenCalledTimes(1);
         });
     });
+
+    describe("afterExit", () => {
+        function scenario(mode: string | null, status: string) {
+            const sendV2 = jest.fn((channel: string) => {
+                if (channel === "sync-get-launch-mode") { return of(mode); }
+                if (channel === "sync-get-status") { return of(status); }
+                return of({ current: 1, total: 1 });
+            });
+            return { sendV2, ...createService(sendV2) };
+        }
+
+        it("asks and pushes local changes when the user agrees", async () => {
+            const { service, modals, sendV2 } = scenario("ask", "local-changed");
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: "push" });
+
+            await service.afterExit(version);
+
+            expect(modals.openModal).toHaveBeenCalledWith("PushAfterExitModal", expect.anything());
+            expect(sendV2).toHaveBeenCalledWith("sync-push", version);
+        });
+
+        it("does not push when the user says not now", async () => {
+            const { service, modals, sendV2 } = scenario("ask", "local-changed");
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: "later" });
+
+            await service.afterExit(version);
+
+            expect(sendV2).not.toHaveBeenCalledWith("sync-push", expect.anything());
+        });
+
+        it("pushes without asking in auto mode", async () => {
+            const { service, modals, sendV2 } = scenario("auto", "local-changed");
+
+            await service.afterExit(version);
+
+            expect(modals.openModal).not.toHaveBeenCalled();
+            expect(sendV2).toHaveBeenCalledWith("sync-push", version);
+        });
+
+        it("does nothing when sync on launch is off", async () => {
+            const { service, sendV2 } = scenario("off", "local-changed");
+
+            await service.afterExit(version);
+
+            expect(sendV2).not.toHaveBeenCalledWith("sync-push", expect.anything());
+        });
+
+        it("opens the conflict window on conflict, without a launch option", async () => {
+            const { service, modals } = scenario("auto", "conflict");
+
+            await service.afterExit(version);
+
+            expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: expect.objectContaining({ allowLaunch: false }) }));
+        });
+    });
 });

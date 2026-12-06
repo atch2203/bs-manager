@@ -1,4 +1,4 @@
-import { BehaviorSubject, lastValueFrom, of } from "rxjs";
+import { BehaviorSubject, Observable, lastValueFrom, of, throwError } from "rxjs";
 import { BSLauncherService } from "renderer/services/bs-launcher.service";
 import { LaunchOption } from "shared/models/bs-launch";
 import { LaunchMod, LaunchMods } from "shared/models/bs-launch/launch-option.interface";
@@ -16,6 +16,7 @@ jest.mock("renderer/services/modale.service", () => ({
 jest.mock("renderer/components/modal/modal-types/enable-oculus-sideloaded-apps", () => ({ EnableOculusSideloadedApps: jest.fn() }));
 jest.mock("renderer/components/modal/modal-types/need-launch-admin-modal.component", () => ({ NeedLaunchAdminModal: jest.fn() }));
 jest.mock("renderer/components/modal/modal-types/vr-runtime-mismatch-modal.component", () => ({ VrRuntimeMismatchModal: jest.fn() }));
+jest.mock("renderer/services/instance-sync.service", () => ({ InstanceSyncService: { getInstance: jest.fn() } }));
 
 function buildLaunchOptions(launchMods: LaunchMod[] = []): LaunchOption {
     return {
@@ -43,11 +44,18 @@ function buildService(activeRuntime: VrRuntime = VrRuntime.NOT_SET) {
         if (channel === "enable-oculus-sideloaded-apps") {
             return of(undefined);
         }
+        if (channel === "bs-launch.need-start-as-admin") {
+            return of(false);
+        }
         throw new Error(`Unexpected IPC channel: ${channel}`);
     });
     const openModal = jest.fn().mockResolvedValue({ exitCode: 0, data: false });
     const config = { get: jest.fn<boolean, [string?]>().mockReturnValue(false), set: jest.fn() };
     const service = Object.create(BSLauncherService.prototype) as BSLauncherService;
+    const instanceSync = {
+        beforeLaunch: jest.fn(async (version: unknown) => ({ launch: true, version })),
+        afterExit: jest.fn().mockResolvedValue(undefined),
+    };
 
     Object.assign(service as any, {
         ipcService: { sendV2 },
@@ -59,9 +67,10 @@ function buildService(activeRuntime: VrRuntime = VrRuntime.NOT_SET) {
             notifyError: jest.fn(),
         },
         versionRunning$: new BehaviorSubject(null),
+        instanceSync,
     });
 
-    return { service, sendV2, openModal, config };
+    return { service, sendV2, openModal, config, instanceSync };
 }
 
 describe("renderer BSLauncherService OpenXR checks", () => {
@@ -236,5 +245,69 @@ describe("renderer BSLauncherService OpenXR checks", () => {
         await new Promise(resolve => { setTimeout(resolve, 0); });
 
         expect(sendV2.mock.calls.filter(([channel]) => channel === "bs-launch.launch")).toHaveLength(0);
+    });
+});
+
+describe("renderer BSLauncherService instance sync hooks", () => {
+    const tick = () => new Promise(resolve => { setTimeout(resolve, 0); });
+    const fpfc = () => buildLaunchOptions([LaunchMods.FPFC]);
+
+    beforeAll(() => {
+        Object.defineProperty(global, "window", { configurable: true, value: { electron: { platform: "linux" } } });
+    });
+
+    function withLaunchEvents(sendV2: jest.Mock, launch: () => Observable<unknown>) {
+        const original = sendV2.getMockImplementation();
+        sendV2.mockImplementation((channel: string, ...rest: unknown[]) => (channel === "bs-launch.launch" ? launch() : original(channel, ...rest)));
+    }
+
+    it("does not launch when the pre-launch sync step cancels", async () => {
+        const { service, sendV2, instanceSync } = buildService();
+        instanceSync.beforeLaunch.mockResolvedValue({ launch: false, version: fpfc().version });
+
+        await lastValueFrom(service.launch(fpfc()), { defaultValue: undefined });
+
+        expect(sendV2.mock.calls.filter(([channel]) => channel === "bs-launch.launch")).toHaveLength(0);
+    });
+
+    it("launches the version returned by the pre-launch sync step", async () => {
+        const { service, sendV2, instanceSync } = buildService();
+        const switched = { BSVersion: "1.40.0", name: "T (2)", steam: false, oculus: false };
+        instanceSync.beforeLaunch.mockResolvedValue({ launch: true, version: switched });
+
+        await lastValueFrom(service.launch(fpfc()), { defaultValue: undefined });
+
+        const launchCall = sendV2.mock.calls.find(([channel]) => channel === "bs-launch.launch") as unknown[];
+        expect((launchCall[1] as { version: unknown }).version).toBe(switched);
+    });
+
+    it("runs the post-exit sync step after a game that started has exited", async () => {
+        const { service, sendV2, instanceSync } = buildService();
+        withLaunchEvents(sendV2, () => of({ type: "BS_LAUNCHING" }));
+        const options = fpfc();
+
+        await lastValueFrom(service.launch(options));
+        await tick();
+
+        expect(instanceSync.afterExit).toHaveBeenCalledWith(options.version);
+    });
+
+    it("skips the post-exit step when the launch failed", async () => {
+        const { service, sendV2, instanceSync } = buildService();
+        withLaunchEvents(sendV2, () => throwError(() => ({ type: "EXIT" })));
+
+        await lastValueFrom(service.launch(fpfc())).catch((): null => null);
+        await tick();
+
+        expect(instanceSync.afterExit).not.toHaveBeenCalled();
+    });
+
+    it("skips the post-exit step when the game never started", async () => {
+        const { service, instanceSync } = buildService();
+
+        await lastValueFrom(service.launch(fpfc()));
+        await tick();
+
+        expect(instanceSync.afterExit).not.toHaveBeenCalled();
     });
 });
