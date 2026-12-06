@@ -71,6 +71,11 @@ describe("InstanceSyncService", () => {
                 matchModels: async () => ({ models: [], claimedPaths: new Set() }),
             }),
             createPorts: () => ports,
+            zip: {
+                create: async (srcDir: string, outPath: string) => { await copy(srcDir, outPath); },
+                extract: async (zipPath: string, destDir: string) => { await copy(zipPath, destDir); },
+            },
+            tempDir: () => mkdtemp(path.join(base, "tmp-")),
             versionsDirectory: () => versionsDir,
             hashCachePath: id => path.join(base, "cache", `${id}.json`),
         };
@@ -531,6 +536,102 @@ describe("InstanceSyncService", () => {
 
             const history = (await readdir(path.join(syncRoot, first.instanceId, "history")));
             expect(history.length).toBeLessThanOrEqual(10);
+        });
+    });
+
+    describe("zip export/import", () => {
+        const zipPath = () => path.join(base, "export.zip");
+        const tmpLeft = async () => (await readdir(base)).filter(d => d.startsWith("tmp-"));
+
+        it("exports a linked version with its instance id and name, without history", async () => {
+            const { data: first } = await create(v1408, "T");
+            await put(v1408, "UserData/cfg.json", "v2");
+            await lastValueFrom(service.push(v1408));
+            const stateBefore = deps.state.get(first.instanceId);
+
+            await lastValueFrom(service.exportZip(v1408, zipPath()));
+
+            const manifest = JSON.parse(await readFile(path.join(zipPath(), first.instanceId, "manifest.json"), "utf-8"));
+            expect(manifest).toMatchObject({ instanceId: first.instanceId, name: "T" });
+            expect(await readFile(path.join(zipPath(), first.instanceId, "files", "UserData", "cfg.json"), "utf-8")).toBe("v2");
+            expect(await pathExists(path.join(zipPath(), first.instanceId, "history"))).toBe(false);
+            expect(await pathExists(path.join(zipPath(), "instances.json"))).toBe(true);
+            expect(deps.state.get(first.instanceId)).toEqual(stateBefore);
+            expect(await tmpLeft()).toEqual([]);
+        });
+
+        it("exports an unlinked version under a new id and leaves it unlinked", async () => {
+            await lastValueFrom(service.exportZip(v1408, zipPath()));
+
+            const index = JSON.parse(await readFile(path.join(zipPath(), "instances.json"), "utf-8"));
+            const [entry] = Object.values(index) as { name: string; gameVersion: string }[];
+            expect(entry).toMatchObject({ name: "1.40.8", gameVersion: "1.40.8" });
+            expect(metadata.get(folderOf(v1408))?.syncInstanceId).toBeUndefined();
+        });
+
+        it("refuses to export store-managed versions", async () => {
+            await expect(lastValueFrom(service.exportZip({ BSVersion: "1.40.8", steam: true }, zipPath()))).rejects.toMatchObject({ code: "sync-unsupported-version" });
+        });
+
+        it("reads zip info and finds the linked local version", async () => {
+            const { data: first } = await create(v1408, "T");
+            await lastValueFrom(service.exportZip(v1408, zipPath()));
+
+            const info = await service.readZip(zipPath());
+
+            expect(info).toMatchObject({ instanceId: first.instanceId, name: "T", gameVersion: "1.40.8" });
+            expect(info.linkedVersion?.BSVersion).toBe("1.40.8");
+            expect(await tmpLeft()).toEqual([]);
+        });
+
+        it("rejects a zip that is not a sync export", async () => {
+            await mkdir(zipPath(), { recursive: true });
+            await writeFile(path.join(zipPath(), "random.txt"), "x");
+
+            await expect(service.readZip(zipPath())).rejects.toMatchObject({ code: "sync-invalid-zip" });
+            expect(await tmpLeft()).toEqual([]);
+        });
+
+        it("imports as a new, unlinked version folder", async () => {
+            const { data: first } = await create(v1408, "T");
+            await lastValueFrom(service.exportZip(v1408, zipPath()));
+            const stateBefore = deps.state.get(first.instanceId);
+
+            const { data: created } = await lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "new" }));
+
+            expect(created.name).toBe("T");
+            expect(await readFile(path.join(folderOf(created), "UserData/cfg.json"), "utf-8")).toBe("v1");
+            expect(metadata.get(folderOf(created))?.syncInstanceId).toBeUndefined();
+            expect(deps.state.get(first.instanceId)).toEqual(stateBefore);
+            expect(await tmpLeft()).toEqual([]);
+        });
+
+        it("updates the linked version after backing up its content", async () => {
+            const { data: first } = await create(v1408, "T");
+            await lastValueFrom(service.exportZip(v1408, zipPath()));
+            await put(v1408, "UserData/cfg.json", "local edit");
+            const stateBefore = deps.state.get(first.instanceId);
+
+            const { data: updated } = await lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "update" }));
+
+            expect(updated.BSVersion).toBe("1.40.8");
+            expect(await readFile(path.join(folderOf(v1408), "UserData/cfg.json"), "utf-8")).toBe("v1");
+            const backups = await readdir(path.join(versionsDir, ".sync-backups", first.instanceId));
+            const backup = backups.find(b => !b.startsWith("pull-"));
+            expect(await readFile(path.join(versionsDir, ".sync-backups", first.instanceId, backup, "UserData", "cfg.json"), "utf-8")).toBe("local edit");
+            expect(metadata.get(folderOf(v1408)).syncInstanceId).toBe(first.instanceId);
+            expect(deps.state.get(first.instanceId)).toEqual(stateBefore);
+        });
+
+        it("refuses to update a version whose content folders are links", async () => {
+            await create(v1408, "T");
+            await lastValueFrom(service.exportZip(v1408, zipPath()));
+            const shared = await mkdtemp(path.join(base, "shared-"));
+            await mkdir(path.join(folderOf(v1408), "Beat Saber_Data"), { recursive: true });
+            await symlink(shared, path.join(folderOf(v1408), "Beat Saber_Data", "CustomLevels"), "junction");
+
+            await expect(lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "update" }))).rejects.toMatchObject({ code: "sync-linked-content" });
+            expect(await tmpLeft()).toEqual([]);
         });
     });
 });

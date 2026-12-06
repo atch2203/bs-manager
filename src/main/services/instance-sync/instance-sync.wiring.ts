@@ -1,5 +1,8 @@
 import path from "path";
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
+import { mkdtemp } from "fs/promises";
+import os from "os";
+import { createSyncZip, extractSyncZip } from "./sync-zip";
 import { app } from "electron";
 import { BSVersion } from "shared/bs-version.interface";
 import { BSLocalVersionService } from "../bs-local-version.service";
@@ -103,6 +106,8 @@ function createDefaultDeps(): InstanceSyncDeps {
             },
         }),
         createPorts,
+        zip: { create: createSyncZip, extract: extractSyncZip },
+        tempDir: () => mkdtemp(path.join(os.tmpdir(), "bsm-sync-")),
         versionsDirectory: () => InstallationLocationService.getInstance().versionsDirectory(),
         hashCachePath: instanceId => path.join(app.getPath("userData"), "instance-sync", `hash-cache-${instanceId}.json`),
     };

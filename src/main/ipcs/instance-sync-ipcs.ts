@@ -63,3 +63,15 @@ ipc.on("sync-set-store-target", (args, reply) => {
 ipc.on("sync-set-extra-excludes", (args, reply) => {
     reply(from(getInstanceSyncService().setExtraExcludes(args.version, args.excludes)));
 });
+
+ipc.on("sync-export-zip", (args, reply) => {
+    reply(getInstanceSyncService().exportZip(args.version, args.outPath));
+});
+
+ipc.on("sync-read-zip", (zipPath, reply) => {
+    reply(from(getInstanceSyncService().readZip(zipPath)));
+});
+
+ipc.on("sync-import-zip", (args, reply) => {
+    reply(getInstanceSyncService().importZip(args));
+});

@@ -12,11 +12,12 @@ import { findNotReady, PullPorts, PullResult, recoverInterruptedPull, runPull } 
 import { runPush } from "./push-executor";
 import { RemoteStillSyncingError } from "./sync-errors";
 import { buildConflictReport, ConflictReport } from "./conflict-report";
-import { InstanceIndexEntry, LaunchSyncMode, ManifestGame, SyncInfo, SyncManifest, SyncStatus } from "./sync-manifest.model";
+import { InstanceIndex, InstanceIndexEntry, LaunchSyncMode, ManifestGame, SyncInfo, SyncManifest, SyncStatus } from "./sync-manifest.model";
 import { CONTENT_ROOTS, isContentPath } from "./sync-scope";
 import { InstanceSyncState, SyncStateRepository } from "./sync-state.repository";
 import { computeSyncStatus, fingerprint } from "./sync-status";
 import { SyncStore } from "./sync-store.interface";
+import { FolderSyncStore } from "./folder-sync-store";
 
 export interface InstanceSyncDeps {
     versions: {
@@ -32,6 +33,21 @@ export interface InstanceSyncDeps {
     createPorts(version: BSVersion): PullPorts | Promise<PullPorts>;
     versionsDirectory(): string;
     hashCachePath(instanceId: string): string;
+    /** Zip helpers (Archive / BsmZipExtractor in production). */
+    zip: {
+        create(srcDir: string, outPath: string): Promise<void>;
+        extract(zipPath: string, destDir: string): Promise<void>;
+    };
+    /** A fresh empty temporary folder. */
+    tempDir(): Promise<string>;
+}
+
+export interface ZipInstanceInfo {
+    instanceId: string;
+    name: string;
+    gameVersion: string;
+    /** The version on this PC linked to that instance, if any. */
+    linkedVersion: BSVersion | null;
 }
 
 export interface PullOutcome extends PullResult {
@@ -499,6 +515,127 @@ export class InstanceSyncService {
             localLastSyncedAt: link.state.lastSyncedAt,
             conflictCopies: copies.map(c => path.basename(c)),
         };
+    }
+
+    // === Zip export/import: a one-time copy that never touches sync state or links === //
+
+    private async withTempDir<T>(work: (dir: string) => Promise<T>): Promise<T> {
+        const dir = await this.deps.tempDir();
+        try {
+            return await work(dir);
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    }
+
+    private async findLinkedVersion(instanceId: string): Promise<BSVersion | null> {
+        for (const v of await this.deps.versions.getInstalledVersions()) {
+            if ((await this.deps.versions.getAllVersionMetadata(v).catch((): null => null))?.syncInstanceId === instanceId) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    /** Unzip and return the single instance it holds. */
+    private async openZip(zipPath: string, dir: string): Promise<{ store: SyncStore; remote: SyncManifest }> {
+        await this.deps.zip.extract(zipPath, dir);
+        const store = new FolderSyncStore(dir);
+        const [entry] = Object.values(await store.readIndex().catch((): InstanceIndex => ({})));
+        const remote = entry ? await store.readManifest(entry.instanceId).catch((): null => null) : null;
+        if (!remote) {
+            throw new CustomError("This file is not a BS Manager sync export", "sync-invalid-zip");
+        }
+        return { store, remote };
+    }
+
+    /** Pull `remote` into `version` without recording it as a sync (the zip is not the sync folder). */
+    private async pullOnce(version: BSVersion, root: string, store: SyncStore, remote: SyncManifest, outer: Subscriber<Progression<unknown>>): Promise<void> {
+        await this.assertNoLinkedContent(root);
+        const scanState = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
+        const local = await classifyInstance(await this.scan(root, scanState), this.deps.createResolvers(version, root));
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        await forward(runPull({
+            store,
+            root,
+            remote,
+            local,
+            ports: await this.deps.createPorts(version),
+            backupDir: path.join(this.backupRoot(remote.instanceId), `pull-${stamp}`),
+        }), outer);
+    }
+
+    public exportZip(version: BSVersion, outPath: string): Observable<Progression<string>> {
+        return asProgress(async subscriber => {
+            this.assertSyncable(version);
+            const metadata = await this.deps.versions.getAllVersionMetadata(version);
+            const state = metadata?.syncInstanceId ? this.deps.state.get(metadata.syncInstanceId) : null;
+            const instanceId = state?.instanceId ?? crypto.randomUUID();
+            const name = state?.name ?? version.name ?? version.BSVersion;
+            const root = await this.deps.versions.getVersionPath(version);
+
+            return this.withTempDir(async dir => {
+                await forward(runPush({
+                    store: new FolderSyncStore(dir),
+                    root,
+                    instance: { instanceId, name },
+                    game: this.gameOf(version, metadata),
+                    resolvers: this.deps.createResolvers(version, root),
+                    previous: null,
+                    machineId: this.deps.state.machineId(),
+                    extraExcludes: state?.extraExcludes ?? [],
+                }), subscriber);
+                await this.deps.zip.create(dir, outPath);
+                return outPath;
+            });
+        });
+    }
+
+    public readZip(zipPath: string): Promise<ZipInstanceInfo> {
+        return this.withTempDir(async dir => {
+            const { remote } = await this.openZip(zipPath, dir);
+            return {
+                instanceId: remote.instanceId,
+                name: remote.name,
+                gameVersion: remote.game.version,
+                linkedVersion: await this.findLinkedVersion(remote.instanceId),
+            };
+        });
+    }
+
+    /** "new": clone a version for the instance and fill it. "update": replace the linked version's content (backed up first). */
+    public importZip(opts: { zipPath: string; mode: "new" | "update" }): Observable<Progression<BSVersion>> {
+        return asProgress(async subscriber => this.withTempDir(async dir => {
+            const { store, remote } = await this.openZip(opts.zipPath, dir);
+            const missing = await findNotReady(store, remote.instanceId, remote.files);
+            if (missing.length) {
+                throw new CustomError("The sync export is incomplete", "sync-invalid-zip", missing);
+            }
+
+            if (opts.mode === "new") {
+                const version = await this.cloneForInstance(remote);
+                await this.deps.versions.setVersionSyncInstanceId(version, null);
+                await this.pullOnce(version, await this.deps.versions.getVersionPath(version), store, remote, subscriber);
+                return version;
+            }
+
+            const version = await this.findLinkedVersion(remote.instanceId);
+            if (!version) {
+                throw new CustomError("No version on this PC is linked to this instance", "sync-not-linked");
+            }
+            const root = await this.deps.versions.getVersionPath(version);
+            await this.assertNoLinkedContent(root);
+            await this.recoverInterruptedPulls(remote.instanceId);
+            const state = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
+            const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+            const backupDir = path.join(this.backupRoot(remote.instanceId), stamp);
+            for (const f of (await this.scan(root, state)).filter(file => isContentPath(file.path))) {
+                await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
+            }
+            await this.pruneLocalBackups(remote.instanceId);
+            await this.pullOnce(version, root, store, remote, subscriber);
+            return version;
+        }));
     }
 
     public resolveConflict(version: BSVersion, keep: "local" | "remote"): Observable<Progression<unknown>> {
