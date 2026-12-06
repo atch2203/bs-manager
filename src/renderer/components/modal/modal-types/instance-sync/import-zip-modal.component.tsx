@@ -16,10 +16,12 @@ export const ImportZipModal: ModalComponent<ImportZipChoice, ZipInstanceInfo> = 
             <h1 className="text-3xl uppercase tracking-wide w-full text-center">{t("modals.instance-sync.import-zip.title")}</h1>
             <p className="mt-3 text-center"><span className="font-bold">{data.name}</span> <span className="opacity-70">({data.gameVersion})</span></p>
             <p className="mt-3 text-sm">{t("modals.instance-sync.import-zip.description")}</p>
-            {linked && <p className="mt-2 text-sm">{t("modals.instance-sync.import-zip.update-note", { version: linkedLabel })}</p>}
+            {linked && data.canUpdate && <p className="mt-2 text-sm">{t("modals.instance-sync.import-zip.update-note", { version: linkedLabel })}</p>}
+            {linked && !data.canUpdate && <p className="mt-2 text-sm">{t("modals.instance-sync.import-zip.update-mismatch", { version: linkedLabel, gameVersion: data.gameVersion })}</p>}
+            {!data.gameInstalled && <p className="mt-2 text-sm">{t("modals.instance-sync.import-zip.game-missing", { gameVersion: data.gameVersion })}</p>}
             <div className="flex flex-col gap-3 mt-4">
-                {linked && <BsmButton typeColor="primary" className="rounded-md text-center transition-all" withBar={false} text="modals.instance-sync.import-zip.update" onClick={() => choose("update")} />}
-                <BsmButton typeColor={linked ? "secondary" : "primary"} className="rounded-md text-center transition-all" withBar={false} text="modals.instance-sync.import-zip.new" onClick={() => choose("new")} />
+                {data.canUpdate && <BsmButton typeColor="primary" className="rounded-md text-center transition-all" withBar={false} text={t("modals.instance-sync.import-zip.update", { version: linkedLabel })} onClick={() => choose("update")} />}
+                <BsmButton typeColor={data.canUpdate ? "secondary" : "primary"} className="rounded-md text-center transition-all" withBar={false} disabled={!data.gameInstalled} text="modals.instance-sync.import-zip.new" onClick={() => choose("new")} />
                 <BsmButton typeColor="cancel" className="rounded-md text-center transition-all" withBar={false} text="misc.cancel" onClick={() => resolver({ exitCode: ModalExitCode.CANCELED })} />
             </div>
         </div>

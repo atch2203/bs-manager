@@ -11,6 +11,7 @@ import { BSVersion, BSVersionMetadata } from "shared/bs-version.interface";
 import { BsStore } from "shared/models/bs-store.enum";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { PullBackup, PullPorts } from "main/services/instance-sync/pull-executor";
+import { SyncManifest } from "main/services/instance-sync/sync-manifest.model";
 
 jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
@@ -23,6 +24,7 @@ describe("InstanceSyncService", () => {
     let deps: InstanceSyncDeps;
     let service: InstanceSyncService;
     let ports: jest.Mocked<PullPorts>;
+    let extractCalls: { zipPath: string; only: boolean }[];
 
     const folderOf = (v: BSVersion) => path.join(versionsDir, v.name ?? v.BSVersion);
     const put = async (v: BSVersion, rel: string, content: string) => {
@@ -42,6 +44,7 @@ describe("InstanceSyncService", () => {
         versionsDir = path.join(base, "versions");
         syncRoot = path.join(base, "sync");
         metadata = new Map();
+        extractCalls = [];
         installed = [v1408];
         await put(v1408, "UserData/cfg.json", "v1");
 
@@ -55,6 +58,10 @@ describe("InstanceSyncService", () => {
                     metadata.set(folderOf(v), m);
                 },
                 getInstalledVersions: async () => installed,
+                deleteVersion: jest.fn(async (v: BSVersion) => {
+                    await rm(folderOf(v), { recursive: true, force: true });
+                    installed = installed.filter(i => i !== v);
+                }),
                 cloneVersion: jest.fn(async (v: BSVersion, name: string) => {
                     const clone = { ...v, name, steam: false, oculus: false };
                     if (await pathExists(folderOf(clone))) { throw new CustomError("exists", "VersionAlreadExist"); }
@@ -73,7 +80,13 @@ describe("InstanceSyncService", () => {
             createPorts: () => ports,
             zip: {
                 create: async (srcDir: string, outPath: string) => { await copy(srcDir, outPath); },
-                extract: async (zipPath: string, destDir: string) => { await copy(zipPath, destDir); },
+                extract: async (zipPath: string, destDir: string, only?: (entryName: string) => boolean) => {
+                    extractCalls.push({ zipPath, only: !!only });
+                    await copy(zipPath, destDir, { filter: src => {
+                        const rel = path.relative(zipPath, src).split(path.sep).join("/");
+                        return !only || rel === "" || !rel.includes(".") || only(rel);
+                    } });
+                },
             },
             tempDir: () => mkdtemp(path.join(base, "tmp-")),
             versionsDirectory: () => versionsDir,
@@ -597,7 +610,7 @@ describe("InstanceSyncService", () => {
             await lastValueFrom(service.exportZip(v1408, zipPath()));
             const stateBefore = deps.state.get(first.instanceId);
 
-            const { data: created } = await lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "new" }));
+            const { data: { version: created } } = await lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "new" }));
 
             expect(created.name).toBe("T");
             expect(await readFile(path.join(folderOf(created), "UserData/cfg.json"), "utf-8")).toBe("v1");
@@ -612,7 +625,7 @@ describe("InstanceSyncService", () => {
             await put(v1408, "UserData/cfg.json", "local edit");
             const stateBefore = deps.state.get(first.instanceId);
 
-            const { data: updated } = await lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "update" }));
+            const { data: { version: updated } } = await lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "update" }));
 
             expect(updated.BSVersion).toBe("1.40.8");
             expect(await readFile(path.join(folderOf(v1408), "UserData/cfg.json"), "utf-8")).toBe("v1");
@@ -632,6 +645,118 @@ describe("InstanceSyncService", () => {
 
             await expect(lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "update" }))).rejects.toMatchObject({ code: "sync-linked-content" });
             expect(await tmpLeft()).toEqual([]);
+        });
+    });
+
+    describe("zip review fixes", () => {
+        const zipPath = () => path.join(base, "export.zip");
+        const exported = async () => {
+            const { data: first } = await create(v1408, "T");
+            await lastValueFrom(service.exportZip(v1408, zipPath()));
+            return first;
+        };
+        const rewriteManifest = async (id: string, change: (m: SyncManifest) => SyncManifest) => {
+            const p = path.join(zipPath(), id, "manifest.json");
+            await writeFile(p, JSON.stringify(change(JSON.parse(await readFile(p, "utf-8")))));
+        };
+
+        it("rejects a zip whose instance id is not a plain id (A)", async () => {
+            const first = await exported();
+            await rewriteManifest(first.instanceId, m => ({ ...m, instanceId: "../../escape" }));
+
+            await expect(service.readZip(zipPath())).rejects.toMatchObject({ code: "sync-invalid-zip" });
+            await expect(lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "new" }))).rejects.toMatchObject({ code: "sync-invalid-zip" });
+            expect(deps.versions.cloneVersion).not.toHaveBeenCalled();
+        });
+
+        it("rejects a zip with unsafe paths before cloning or backing up (A)", async () => {
+            const first = await exported();
+            await rewriteManifest(first.instanceId, m => ({ ...m, files: { ...m.files, "../evil": { sha256: "x", size: 1 } } }));
+
+            await expect(lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "update" }))).rejects.toMatchObject({ code: "sync-invalid-zip" });
+            expect(await pathExists(path.join(versionsDir, ".sync-backups"))).toBe(false);
+        });
+
+        it("refuses joining from a sync folder whose instance id is unsafe (A)", async () => {
+            const first = await exported();
+            const evilRoot = path.join(base, "evil-sync");
+            await copy(path.join(syncRoot), evilRoot);
+            const m = JSON.parse(await readFile(path.join(evilRoot, first.instanceId, "manifest.json"), "utf-8"));
+            await writeFile(path.join(evilRoot, first.instanceId, "manifest.json"), JSON.stringify({ ...m, instanceId: "../x" }));
+
+            await expect(lastValueFrom(service.pullNewInstance({ storeTarget: evilRoot, instanceId: first.instanceId }))).rejects.toMatchObject({ code: "sync-invalid-manifest" });
+        });
+
+        it("refuses update across game versions and says so in the zip info (B)", async () => {
+            const first = await exported();
+            await rewriteManifest(first.instanceId, m => ({ ...m, game: { ...m.game, version: "1.41.0" } }));
+
+            const info = await service.readZip(zipPath());
+            expect(info.canUpdate).toBe(false);
+            await expect(lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "update" }))).rejects.toMatchObject({ code: "sync-zip-game-mismatch" });
+        });
+
+        it("reports items that could not be downloaded (C)", async () => {
+            const first = await exported();
+            await rewriteManifest(first.instanceId, m => ({ ...m, maps: [{ hash: "gone", folder: "G" }] }));
+            ports.downloadMap.mockResolvedValue(null);
+
+            const { data } = await lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "new" }));
+
+            expect(data.missingUpstream).toEqual([{ kind: "map", id: "gone", label: "G" }]);
+            expect(data.version.name).toBe("T");
+        });
+
+        it("turns extraction errors into sync-invalid-zip (D)", async () => {
+            deps.zip.extract = async () => { throw new Error("end of central directory record signature not found"); };
+
+            await expect(service.readZip(zipPath())).rejects.toMatchObject({ code: "sync-invalid-zip" });
+        });
+
+        it("deletes the new version folder when a new import fails (E)", async () => {
+            await exported();
+            ports.ensureReachable.mockRejectedValue(new Error("offline"));
+            const first = await new FolderSyncStore(syncRoot).readIndex();
+            await rewriteManifest(Object.keys(first)[0], m => ({ ...m, maps: [{ hash: "h", folder: "M" }] }));
+
+            await expect(lastValueFrom(service.importZip({ zipPath: zipPath(), mode: "new" }))).rejects.toThrow("offline");
+
+            expect(deps.versions.deleteVersion).toHaveBeenCalledTimes(1);
+            expect(await pathExists(folderOf({ BSVersion: "1.40.8", name: "T" }))).toBe(false);
+        });
+
+        it("reports whether the game version is installed (F)", async () => {
+            const first = await exported();
+            await rewriteManifest(first.instanceId, m => ({ ...m, game: { ...m.game, version: "1.99.0" } }));
+
+            expect((await service.readZip(zipPath())).gameInstalled).toBe(false);
+        });
+
+        it("reads only the index and manifests to show zip info (G)", async () => {
+            await exported();
+
+            await service.readZip(zipPath());
+
+            expect(extractCalls.at(-1)).toEqual({ zipPath: zipPath(), only: true });
+        });
+
+        it("keeps references the last pull could not download in the export (H)", async () => {
+            const { data: first } = await create(v1408, "T");
+            await new FolderSyncStore(syncRoot).writeManifest({ ...first, revision: "r2", parentRevision: first.revision, maps: [{ hash: "gone", folder: "G" }] });
+            ports.downloadMap.mockResolvedValue(null);
+            await lastValueFrom(service.pull(v1408));
+
+            await lastValueFrom(service.exportZip(v1408, zipPath()));
+
+            const m = JSON.parse(await readFile(path.join(zipPath(), first.instanceId, "manifest.json"), "utf-8"));
+            expect(m.maps).toEqual([{ hash: "gone", folder: "G" }]);
+        });
+
+        it("removes a partly written export file when export fails (J)", async () => {
+            deps.zip.create = async (_src: string, out: string) => { await writeFile(out, "partial"); throw new Error("disk full"); };
+
+            await expect(lastValueFrom(service.exportZip(v1408, zipPath()))).rejects.toThrow("disk full");
+            expect(await pathExists(zipPath())).toBe(false);
         });
     });
 });

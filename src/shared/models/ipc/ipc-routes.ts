@@ -24,7 +24,7 @@ import { UpdateInfo } from "electron-updater";
 import { VrRuntime } from "shared/models/vr-runtime.model";
 import type { InstanceIndexEntry, LaunchSyncMode, SyncInfo, SyncManifest, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
 import type { ConflictReport } from "main/services/instance-sync/conflict-report";
-import type { PullOutcome, ZipInstanceInfo } from "main/services/instance-sync/instance-sync.service";
+import type { PullOutcome, ZipImportOutcome, ZipInstanceInfo } from "main/services/instance-sync/instance-sync.service";
 
 export type IpcReplier<T> = (data: Observable<T>) => void;
 
@@ -194,7 +194,7 @@ export interface IpcChannelMapping {
     "sync-set-extra-excludes": { request: { version: BSVersion; excludes: string[] }, response: void };
     "sync-export-zip": { request: { version: BSVersion; outPath: string }, response: Progression<string> };
     "sync-read-zip": { request: string, response: ZipInstanceInfo };
-    "sync-import-zip": { request: { zipPath: string; mode: "new" | "update" }, response: Progression<BSVersion> };
+    "sync-import-zip": { request: { zipPath: string; mode: "new" | "update" }, response: Progression<ZipImportOutcome> };
 
     /* ** OTHERS (if your IPC channel is not in a "-ipcs" file, put it here) ** */
     "shortcut-launch-options": { request: void, response: LaunchOption };

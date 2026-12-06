@@ -17,8 +17,8 @@ files/      Files that cannot be re-downloaded (mod configs, replays, playlists,
             discontinued or edited mods, maps and models not on BeatSaver/ModelSaber).
             They are stored at their real paths inside the game folder, so you can
             copy them back by hand without BS Manager.
-history/    Previous versions of files that were overwritten or removed, grouped by
-            revision. Each revision folder also holds that revision's manifest.json.
+history/    (sync folders only, not in exported zips) Previous versions of files that
+            were overwritten or removed, grouped by revision, with that revision's manifest.json.
 manifest.json  Full description of the instance: game version, BeatMods mods,
             BeatSaver maps and ModelSaber models (re-downloaded on pull), and the
             files above with their sha256 hashes.

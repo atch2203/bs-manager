@@ -18,6 +18,7 @@ import { InstanceSyncState, SyncStateRepository } from "./sync-state.repository"
 import { computeSyncStatus, fingerprint } from "./sync-status";
 import { SyncStore } from "./sync-store.interface";
 import { FolderSyncStore } from "./folder-sync-store";
+import { validateRemoteManifest } from "./manifest-validation";
 
 export interface InstanceSyncDeps {
     versions: {
@@ -26,6 +27,7 @@ export interface InstanceSyncDeps {
         setVersionSyncInstanceId(version: BSVersion, instanceId: string | null): Promise<void>;
         getInstalledVersions(): Promise<BSVersion[]>;
         cloneVersion(version: BSVersion, name: string, color: string): Promise<BSVersion>;
+        deleteVersion(version: BSVersion): Promise<void>;
     };
     state: SyncStateRepository;
     createStore(storeTarget: string): SyncStore;
@@ -36,7 +38,8 @@ export interface InstanceSyncDeps {
     /** Zip helpers (Archive / BsmZipExtractor in production). */
     zip: {
         create(srcDir: string, outPath: string): Promise<void>;
-        extract(zipPath: string, destDir: string): Promise<void>;
+        /** `only` limits extraction to the entry names it accepts (forward slashes). */
+        extract(zipPath: string, destDir: string, only?: (entryName: string) => boolean): Promise<void>;
     };
     /** A fresh empty temporary folder. */
     tempDir(): Promise<string>;
@@ -48,7 +51,19 @@ export interface ZipInstanceInfo {
     gameVersion: string;
     /** The version on this PC linked to that instance, if any. */
     linkedVersion: BSVersion | null;
+    /** "Update" is possible: a linked version exists and runs the zip's game version. */
+    canUpdate: boolean;
+    /** The zip's game version is installed (needed for "Download as new version"). */
+    gameInstalled: boolean;
 }
+
+export interface ZipImportOutcome {
+    version: BSVersion;
+    missingUpstream: PullResult["missingUpstream"];
+}
+
+/** Instance ids become folder and file names: only plain ids are accepted from outside. */
+const SAFE_INSTANCE_ID = /^[A-Za-z0-9-]{1,64}$/;
 
 export interface PullOutcome extends PullResult {
     /** The version the instance now lives in (differs from the input after a game-version switch). */
@@ -199,7 +214,13 @@ export class InstanceSyncService {
 
     /** The remote manifest, verified complete; throws RemoteStillSyncingError while a sync client is mid-transfer. */
     private async readyRemote(store: SyncStore, instanceId: string): Promise<SyncManifest | null> {
+        if (!SAFE_INSTANCE_ID.test(instanceId)) {
+            throw new CustomError("Invalid sync instance id", "sync-invalid-manifest", instanceId);
+        }
         const remote = await store.readManifest(instanceId);
+        if (remote && remote.instanceId !== instanceId) {
+            throw new CustomError("Sync manifest does not match its instance folder", "sync-invalid-manifest", remote.instanceId);
+        }
         if (remote) {
             const notReady = await findNotReady(store, instanceId, remote.files);
             if (notReady.length) {
@@ -286,7 +307,11 @@ export class InstanceSyncService {
     private async pullIntoNewFolder(remote: SyncManifest, state: InstanceSyncState, store: SyncStore, outer: Subscriber<Progression<unknown>>): Promise<PullOutcome> {
         const version = await this.cloneForInstance(remote);
         const link: Linked = { instanceId: state.instanceId, state, store, root: await this.deps.versions.getVersionPath(version) };
-        return this.pullInto(version, link, remote, outer);
+        return this.pullInto(version, link, remote, outer).catch(async e => {
+            // Never leave a half-filled copy of the game behind
+            await this.deps.versions.deleteVersion(version).catch((): void => undefined);
+            throw e;
+        });
     }
 
     public async listRemoteInstances(storeTarget: string): Promise<InstanceIndexEntry[]> {
@@ -528,34 +553,47 @@ export class InstanceSyncService {
         }
     }
 
-    private async findLinkedVersion(instanceId: string): Promise<BSVersion | null> {
-        for (const v of await this.deps.versions.getInstalledVersions()) {
-            if ((await this.deps.versions.getAllVersionMetadata(v).catch((): null => null))?.syncInstanceId === instanceId) {
-                return v;
-            }
-        }
-        return null;
-    }
 
-    /** Unzip and return the single instance it holds. */
-    private async openZip(zipPath: string, dir: string): Promise<{ store: SyncStore; remote: SyncManifest }> {
-        await this.deps.zip.extract(zipPath, dir);
+    /** Unzip (optionally only some entries) and return the single, validated instance it holds. */
+    private async openZip(zipPath: string, dir: string, only?: (entryName: string) => boolean): Promise<{ store: SyncStore; remote: SyncManifest }> {
+        const invalid = (why: string, data?: unknown) => new CustomError(`Not a valid sync export: ${why}`, "sync-invalid-zip", data);
+        await this.deps.zip.extract(zipPath, dir, only).catch(e => {
+            throw (e as CustomError)?.code === "sync-invalid-zip" ? e : invalid("unreadable zip", String(e));
+        });
         const store = new FolderSyncStore(dir);
         const [entry] = Object.values(await store.readIndex().catch((): InstanceIndex => ({})));
-        const remote = entry ? await store.readManifest(entry.instanceId).catch((): null => null) : null;
-        if (!remote) {
-            throw new CustomError("This file is not a BS Manager sync export", "sync-invalid-zip");
+        if (!entry || !SAFE_INSTANCE_ID.test(entry.instanceId)) {
+            throw invalid("missing or invalid instance");
+        }
+        const remote = await store.readManifest(entry.instanceId).catch((): null => null);
+        if (!remote || remote.instanceId !== entry.instanceId) {
+            throw invalid("missing or mismatched manifest");
+        }
+        try {
+            validateRemoteManifest(remote);
+        } catch (e) {
+            throw invalid("unsafe content", (e as CustomError).data);
         }
         return { store, remote };
     }
 
+    private async findLinkedVersions(instanceId: string): Promise<BSVersion[]> {
+        const linked: BSVersion[] = [];
+        for (const v of await this.deps.versions.getInstalledVersions()) {
+            if ((await this.deps.versions.getAllVersionMetadata(v).catch((): null => null))?.syncInstanceId === instanceId) {
+                linked.push(v);
+            }
+        }
+        return linked;
+    }
+
     /** Pull `remote` into `version` without recording it as a sync (the zip is not the sync folder). */
-    private async pullOnce(version: BSVersion, root: string, store: SyncStore, remote: SyncManifest, outer: Subscriber<Progression<unknown>>): Promise<void> {
+    private async pullOnce(version: BSVersion, root: string, store: SyncStore, remote: SyncManifest, outer: Subscriber<Progression<unknown>>): Promise<PullResult> {
         await this.assertNoLinkedContent(root);
         const scanState = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
         const local = await classifyInstance(await this.scan(root, scanState), this.deps.createResolvers(version, root));
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-        await forward(runPull({
+        return forward(runPull({
             store,
             root,
             remote,
@@ -574,6 +612,10 @@ export class InstanceSyncService {
             const name = state?.name ?? version.name ?? version.BSVersion;
             const root = await this.deps.versions.getVersionPath(version);
 
+            // Keep references a previous pull could not download, as a normal push does
+            const previous = state ? await this.deps.createStore(state.storeTarget).readManifest(instanceId).catch((): null => null) : null;
+            const cache = state ? await createJsonHashCache(this.deps.hashCachePath(instanceId)) : undefined;
+
             return this.withTempDir(async dir => {
                 await forward(runPush({
                     store: new FolderSyncStore(dir),
@@ -584,8 +626,16 @@ export class InstanceSyncService {
                     previous: null,
                     machineId: this.deps.state.machineId(),
                     extraExcludes: state?.extraExcludes ?? [],
+                    cache,
+                    carryForward: state ? this.carryForward(state, previous) : undefined,
                 }), subscriber);
-                await this.deps.zip.create(dir, outPath);
+                await cache?.save();
+                try {
+                    await this.deps.zip.create(dir, outPath);
+                } catch (e) {
+                    await rm(outPath, { force: true });
+                    throw e;
+                }
                 return outPath;
             });
         });
@@ -593,18 +643,23 @@ export class InstanceSyncService {
 
     public readZip(zipPath: string): Promise<ZipInstanceInfo> {
         return this.withTempDir(async dir => {
-            const { remote } = await this.openZip(zipPath, dir);
+            // Only the small JSON files: enough to describe the zip without unpacking it all
+            const { remote } = await this.openZip(zipPath, dir, name => name === "instances.json" || name.endsWith("/manifest.json"));
+            const [linkedVersion] = await this.findLinkedVersions(remote.instanceId);
+            const installed = await this.deps.versions.getInstalledVersions();
             return {
                 instanceId: remote.instanceId,
                 name: remote.name,
                 gameVersion: remote.game.version,
-                linkedVersion: await this.findLinkedVersion(remote.instanceId),
+                linkedVersion: linkedVersion ?? null,
+                canUpdate: !!linkedVersion && linkedVersion.BSVersion === remote.game.version,
+                gameInstalled: installed.some(v => v.BSVersion === remote.game.version),
             };
         });
     }
 
     /** "new": clone a version for the instance and fill it. "update": replace the linked version's content (backed up first). */
-    public importZip(opts: { zipPath: string; mode: "new" | "update" }): Observable<Progression<BSVersion>> {
+    public importZip(opts: { zipPath: string; mode: "new" | "update" }): Observable<Progression<ZipImportOutcome>> {
         return asProgress(async subscriber => this.withTempDir(async dir => {
             const { store, remote } = await this.openZip(opts.zipPath, dir);
             const missing = await findNotReady(store, remote.instanceId, remote.files);
@@ -614,14 +669,26 @@ export class InstanceSyncService {
 
             if (opts.mode === "new") {
                 const version = await this.cloneForInstance(remote);
-                await this.deps.versions.setVersionSyncInstanceId(version, null);
-                await this.pullOnce(version, await this.deps.versions.getVersionPath(version), store, remote, subscriber);
-                return version;
+                try {
+                    await this.deps.versions.setVersionSyncInstanceId(version, null);
+                    const result = await this.pullOnce(version, await this.deps.versions.getVersionPath(version), store, remote, subscriber);
+                    return { version, missingUpstream: result.missingUpstream };
+                } catch (e) {
+                    await this.deps.versions.deleteVersion(version).catch((): void => undefined);
+                    throw e;
+                }
             }
 
-            const version = await this.findLinkedVersion(remote.instanceId);
-            if (!version) {
+            const linked = await this.findLinkedVersions(remote.instanceId);
+            if (!linked.length) {
                 throw new CustomError("No version on this PC is linked to this instance", "sync-not-linked");
+            }
+            if (linked.length > 1) {
+                throw new CustomError("Several version folders are linked to this instance", "sync-duplicate-link");
+            }
+            const [version] = linked;
+            if (version.BSVersion !== remote.game.version) {
+                throw new CustomError(`The zip is for Beat Saber ${remote.game.version}`, "sync-zip-game-mismatch", { gameVersion: remote.game.version });
             }
             const root = await this.deps.versions.getVersionPath(version);
             await this.assertNoLinkedContent(root);
@@ -633,8 +700,8 @@ export class InstanceSyncService {
                 await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
             }
             await this.pruneLocalBackups(remote.instanceId);
-            await this.pullOnce(version, root, store, remote, subscriber);
-            return version;
+            const result = await this.pullOnce(version, root, store, remote, subscriber);
+            return { version, missingUpstream: result.missingUpstream };
         }));
     }
 

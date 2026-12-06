@@ -43,6 +43,17 @@ export class InstanceSyncService {
         this.progressBar = ProgressBarService.getInstance();
     }
 
+    /** Name the mods, maps and models upstream no longer serves. */
+    private warnMissing(missing: { id: string; label?: string }[]): void {
+        logRenderError("Sync: items no longer available upstream", missing);
+        const names = missing.map(m => m.label ?? m.id);
+        this.notifications.notifyWarning({
+            title: `${NOTIF}.missing-upstream.title`,
+            desc: `${names.length} item(s) could not be downloaded: ${names.join(", ")}`,
+            duration: 15000,
+        });
+    }
+
     /** Run a progress Observable behind the progress bar and resolve with its last data. */
     private async run<T>(obs: Observable<Progression<T>>): Promise<T> {
         this.progressBar.show(obs);
@@ -72,6 +83,7 @@ export class InstanceSyncService {
             case "sync-not-linked":
             case "sync-invalid-exclude":
             case "sync-invalid-zip":
+            case "sync-zip-game-mismatch":
                 logRenderError("Instance sync refused", error);
                 this.notifications.notifyWarning({ title: `${NOTIF}.${code}.title`, desc: `${NOTIF}.${code}.msg` });
                 return;
@@ -284,9 +296,13 @@ export class InstanceSyncService {
             if (res.exitCode !== ModalExitCode.COMPLETED || !res.data) {
                 return null;
             }
-            const version = await this.run(this.ipc.sendV2("sync-import-zip", { zipPath, mode: res.data }));
-            this.notifications.notifySuccess({ title: `${NOTIF}.zip-imported.title`, desc: `${NOTIF}.zip-imported.msg` });
-            return version;
+            const outcome = await this.run(this.ipc.sendV2("sync-import-zip", { zipPath, mode: res.data }));
+            if (outcome?.missingUpstream?.length) {
+                this.warnMissing(outcome.missingUpstream);
+            } else {
+                this.notifications.notifySuccess({ title: `${NOTIF}.zip-imported.title`, desc: `${NOTIF}.zip-imported.msg` });
+            }
+            return outcome?.version ?? null;
         } catch (e) {
             await this.handleError(null, e);
             return null;
@@ -331,13 +347,7 @@ export class InstanceSyncService {
         try {
             const outcome = await this.run(this.ipc.sendV2("sync-pull", version));
             if (outcome?.missingUpstream?.length) {
-                logRenderError("Sync pull: items no longer available upstream", outcome.missingUpstream);
-                const names = outcome.missingUpstream.map(m => m.label ?? m.id);
-                this.notifications.notifyWarning({
-                    title: `${NOTIF}.missing-upstream.title`,
-                    desc: `${names.length} item(s) could not be downloaded: ${names.join(", ")}`,
-                    duration: 15000,
-                });
+                this.warnMissing(outcome.missingUpstream);
             } else {
                 this.notifications.notifySuccess({ title: `${NOTIF}.pulled.title`, desc: `${NOTIF}.pulled.msg` });
             }

@@ -77,7 +77,7 @@ describe("renderer InstanceSyncService", () => {
         expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: expect.objectContaining({ version }) }));
     });
 
-    it.each(["sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest", "sync-store-unavailable", "sync-remote-missing", "sync-unsupported-version", "sync-not-linked"])(
+    it.each(["sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest", "sync-store-unavailable", "sync-remote-missing", "sync-unsupported-version", "sync-not-linked", "sync-zip-game-mismatch"])(
         "shows a specific message for %s", async code => {
             const sendV2 = jest.fn(() => throwError(() => new CustomError("x", code)));
             const { service, notifications } = createService(sendV2);
@@ -384,12 +384,12 @@ describe("renderer InstanceSyncService", () => {
         });
 
         it("imports the picked zip with the mode chosen in the window", async () => {
-            const info = { instanceId: "i", name: "T", gameVersion: "1.40.8", linkedVersion: version };
+            const info = { instanceId: "i", name: "T", gameVersion: "1.40.8", linkedVersion: version, canUpdate: true, gameInstalled: true };
             const created: BSVersion = { BSVersion: "1.40.8", name: "T" };
             const sendV2 = jest.fn((channel: string) => {
                 if (channel === "open-dialog") { return of({ canceled: false, filePaths: ["/in/T.zip"] }); }
                 if (channel === "sync-read-zip") { return of(info); }
-                return of({ current: 1, total: 1, data: created });
+                return of({ current: 1, total: 1, data: { version: created, missingUpstream: [] } });
             });
             const { service, modals } = createService(sendV2);
             modals.openModal.mockResolvedValue({ exitCode: 0, data: "update" });
@@ -419,5 +419,20 @@ describe("renderer InstanceSyncService", () => {
             expect(await service.importZip()).toBeNull();
             expect(notifications.notifyWarning.mock.calls[0][0].title).toBe("notifications.instance-sync.sync-invalid-zip.title");
         });
+    });
+
+    it("warns about items a zip import could not download", async () => {
+        const created: BSVersion = { BSVersion: "1.40.8", name: "T" };
+        const sendV2 = jest.fn((channel: string) => {
+            if (channel === "open-dialog") { return of({ canceled: false, filePaths: ["/in/T.zip"] }); }
+            if (channel === "sync-read-zip") { return of({ instanceId: "i", name: "T", gameVersion: "1.40.8", linkedVersion: null, canUpdate: false, gameInstalled: true }); }
+            return of({ current: 1, total: 1, data: { version: created, missingUpstream: [{ kind: "map", id: "h", label: "1a (Song - Mapper)" }] } });
+        });
+        const { service, modals, notifications } = createService(sendV2);
+        modals.openModal.mockResolvedValue({ exitCode: 0, data: "new" });
+
+        expect(await service.importZip()).toEqual(created);
+        expect(notifications.notifyWarning.mock.calls[0][0].desc).toContain("1a (Song - Mapper)");
+        expect(notifications.notifySuccess).not.toHaveBeenCalled();
     });
 });

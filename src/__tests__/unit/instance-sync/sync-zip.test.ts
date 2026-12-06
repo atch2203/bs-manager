@@ -1,12 +1,37 @@
-import { createWriteStream } from "fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
-import archiver from "archiver";
+import zlib from "zlib";
 import { pathExists } from "fs-extra";
 import { createSyncZip, extractSyncZip } from "main/services/instance-sync/sync-zip";
 
 jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
+
+/** Minimal zip (stored, no compression) that keeps entry names exactly as given. */
+function rawZip(entries: [string, string][]): Buffer {
+    const locals: Buffer[] = [];
+    const centrals: Buffer[] = [];
+    let offset = 0;
+    for (const [name, content] of entries) {
+        const nameBuf = Buffer.from(name);
+        const data = Buffer.from(content);
+        const crc = zlib.crc32(data);
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc, 14);
+        local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(nameBuf.length, 26);
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt32LE(crc, 16);
+        central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(nameBuf.length, 28); central.writeUInt32LE(offset, 42);
+        locals.push(local, nameBuf, data);
+        centrals.push(central, nameBuf);
+        offset += local.length + nameBuf.length + data.length;
+    }
+    const cd = Buffer.concat(centrals);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+    end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, cd, end]);
+}
 
 describe("sync zip helpers", () => {
     let base: string;
@@ -29,21 +54,36 @@ describe("sync zip helpers", () => {
         expect(await readFile(path.join(dest, "inst", "files", "UserData", "cfg.json"), "utf-8")).toBe("cfg");
     });
 
-    it("skips entries that would land outside the destination", async () => {
-        const zip = path.join(base, "evil.zip");
-        await new Promise<void>((resolve, reject) => {
-            const out = createWriteStream(zip);
-            const archive = archiver("zip");
-            out.on("close", () => resolve());
-            archive.on("error", reject);
-            archive.pipe(out);
-            archive.append("ok", { name: "instances.json" });
-            archive.append("evil", { name: "../evil.txt" });
-            archive.finalize();
-        });
+    it("rejects a file that is not a zip", async () => {
+        const notZip = path.join(base, "x.zip");
+        await writeFile(notZip, "not a zip");
+
+        await expect(extractSyncZip(notZip, path.join(base, "d"))).rejects.toMatchObject({ code: "sync-invalid-zip" });
+    });
+
+    it("extracts only the entries asked for", async () => {
+        const src = path.join(base, "src");
+        await mkdir(path.join(src, "inst", "files"), { recursive: true });
+        await writeFile(path.join(src, "instances.json"), "{}");
+        await writeFile(path.join(src, "inst", "manifest.json"), "{}");
+        await writeFile(path.join(src, "inst", "files", "big.bin"), "big");
+        const zip = path.join(base, "out.zip");
+        await createSyncZip(src, zip);
         const dest = path.join(base, "dest");
 
-        await extractSyncZip(zip, dest).catch((): void => undefined);
+        await extractSyncZip(zip, dest, name => name === "instances.json" || name.endsWith("/manifest.json"));
+
+        expect(await pathExists(path.join(dest, "inst", "manifest.json"))).toBe(true);
+        expect(await pathExists(path.join(dest, "inst", "files", "big.bin"))).toBe(false);
+    });
+
+    it("rejects entries that would land outside the destination", async () => {
+        const zip = path.join(base, "evil.zip");
+        // archiver sanitises "../" names, so write a minimal stored zip by hand
+        await writeFile(zip, rawZip([["instances.json", "ok"], ["../evil.txt", "evil"]]));
+        const dest = path.join(base, "dest");
+
+        await expect(extractSyncZip(zip, dest)).rejects.toMatchObject({ code: "sync-invalid-zip" });
 
         expect(await pathExists(path.join(base, "evil.txt"))).toBe(false);
     });

@@ -397,6 +397,10 @@
     },
     "notifications": {
         "instance-sync": {
+                "sync-zip-game-mismatch": {
+                    "title": "Different game version",
+                    "msg": "This zip is for another Beat Saber version. Use \"Download as new version\" instead."
+                },
                 "sync-invalid-zip": {
                     "title": "Not a sync export",
                     "msg": "This zip was not exported by BS Manager's \"Export sync zip\", or it is incomplete."
@@ -455,7 +459,7 @@
             },
             "sync-invalid-manifest": {
                 "title": "Invalid sync data",
-                "msg": "The instance in the sync folder points outside the game folder. Nothing was changed."
+                "msg": "The sync data points outside the game folder or has unsafe names. Nothing was changed."
             },
             "pushed": {
                 "title": "Instance pushed",
@@ -873,8 +877,10 @@
                 "import-zip": {
                     "title": "Import sync zip",
                     "description": "Mods, maps and models are downloaded again. Importing never links the version to the zip.",
-                    "update-note": "{version} on this PC is linked to this instance. Updating replaces its content with the zip (your current files are backed up first).",
-                    "update": "Update linked version",
+                    "update-note": "{version} on this PC is linked to this instance. Updating replaces its content with the zip (your current files are backed up first). If the zip is older than your sync folder, your next push makes the zip's content the newest version.",
+                    "update": "Update {version}",
+                    "update-mismatch": "{version} on this PC is linked to this instance, but the zip is for Beat Saber {gameVersion}, so it cannot be updated from it.",
+                    "game-missing": "Install Beat Saber {gameVersion} first to download this as a new version.",
                     "new": "Download as new version"
                 },
                 "unlink": {
