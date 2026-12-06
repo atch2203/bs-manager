@@ -162,6 +162,16 @@ export class BSLocalVersionService {
         });
     }
 
+    public async setVersionSyncInstanceId(version: BSVersion, instanceId: string | null): Promise<void>{
+        const metadata: BSVersionMetadata = { ...(await this.getAllVersionMetadata(version)) } as BSVersionMetadata;
+        if (instanceId) {
+            metadata.syncInstanceId = instanceId;
+        } else {
+            delete metadata.syncInstanceId;
+        }
+        return this.writeVersionMetadata(version, metadata);
+    }
+
     private setCustomVersions(versions: BSVersion[]): void{
         this.configService.set(this.CUSTOM_VERSIONS_KEY, versions);
     }

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
 import { BSLocalVersionService } from "main/services/bs-local-version.service";
@@ -66,5 +66,40 @@ describe("BSLocalVersionService local version detection", () => {
 
         await expect(internals.getVersionFromGlobalGameManagerFile(versionFilePath)).resolves.toEqual(cachedVersions[1]);
         expect(cachedVersions.map(version => version.BSVersion)).toEqual(["1.2", "1.2.10"]);
+    });
+});
+
+describe("BSLocalVersionService sync instance link", () => {
+    let tempDirectory: string;
+
+    beforeEach(async () => {
+        tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bs-manager-version-sync-"));
+    });
+
+    afterEach(async () => {
+        await rm(tempDirectory, { recursive: true, force: true });
+    });
+
+    const serviceAt = (dir: string) => Object.assign(Object.create(BSLocalVersionService.prototype), {
+        METADATA_FILE: "metadata.config",
+        getVersionPath: jest.fn().mockResolvedValue(dir),
+    }) as unknown as BSLocalVersionService;
+
+    it("writes syncInstanceId and keeps existing metadata", async () => {
+        await writeFile(path.join(tempDirectory, "metadata.config"), JSON.stringify({ id: "v-1", store: "steam" }));
+        const service = serviceAt(tempDirectory);
+
+        await service.setVersionSyncInstanceId({ BSVersion: "1.40.8" }, "inst-1");
+
+        expect(JSON.parse(await readFile(path.join(tempDirectory, "metadata.config"), "utf-8"))).toEqual({ id: "v-1", store: "steam", syncInstanceId: "inst-1" });
+    });
+
+    it("removes syncInstanceId when given null", async () => {
+        await writeFile(path.join(tempDirectory, "metadata.config"), JSON.stringify({ id: "v-1", store: "steam", syncInstanceId: "inst-1" }));
+        const service = serviceAt(tempDirectory);
+
+        await service.setVersionSyncInstanceId({ BSVersion: "1.40.8" }, null);
+
+        expect(JSON.parse(await readFile(path.join(tempDirectory, "metadata.config"), "utf-8"))).toEqual({ id: "v-1", store: "steam" });
     });
 });

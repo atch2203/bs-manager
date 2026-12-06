@@ -24,4 +24,6 @@ export interface BSVersion extends PartialBSVersion {
 export interface BSVersionMetadata {
     id: string;
     store: BsStore;
+    /** Instance sync link (InstanceSyncService). Absent when the version is not synced. */
+    syncInstanceId?: string;
 }
