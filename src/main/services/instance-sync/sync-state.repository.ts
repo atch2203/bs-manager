@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { LaunchSyncMode } from "./sync-manifest.model";
 
 /** What this machine remembers about one synced instance. */
 export interface InstanceSyncState {
@@ -8,6 +9,8 @@ export interface InstanceSyncState {
     lastSyncedRevision: string | null;
     lastSyncedFingerprint: string | null;
     extraExcludes: string[];
+    /** Absent means "ask". */
+    launchMode?: LaunchSyncMode;
 }
 
 interface ConfigStore {

@@ -315,4 +315,50 @@ describe("InstanceSyncService", () => {
             expect(await readFile(path.join(folderOf(v1408), "UserData/cfg.json"), "utf-8")).toBe("local edit");
         });
     });
+
+    describe("launch integration", () => {
+        const sha = (c: string) => crypto.createHash("sha256").update(c).digest("hex");
+
+        it("launch mode defaults to ask and persists", async () => {
+            await create(v1408, "T");
+
+            expect(await service.getLaunchMode(v1408)).toBe("ask");
+            await service.setLaunchMode(v1408, "auto");
+            expect(await service.getLaunchMode(v1408)).toBe("auto");
+        });
+
+        it("launch mode is null for unlinked versions", async () => {
+            expect(await service.getLaunchMode(v1408)).toBeNull();
+        });
+
+        it("describeConflict uses the last synced revision from history as base", async () => {
+            const { data: first } = await create(v1408, "T");
+            await put(v1408, "UserData/cfg.json", "local edit");
+            const store = new FolderSyncStore(syncRoot);
+            await store.archiveToHistory(first.instanceId, first.revision, ["UserData/cfg.json"], first);
+            const other = path.join(base, "other.json");
+            await writeFile(other, "remote edit");
+            await store.writeFile(first.instanceId, "UserData/cfg.json", other);
+            await store.writeManifest({ ...first, revision: "r2", parentRevision: first.revision, files: { "UserData/cfg.json": { sha256: sha("remote edit"), size: 11 } } });
+
+            const report = await service.describeConflict(v1408);
+
+            expect(report.hasBase).toBe(true);
+            expect(report.both.map(i => i.key)).toEqual(["file:UserData/cfg.json"]);
+        });
+
+        it("describeConflict without a common sync point lists differences only", async () => {
+            const { data: first } = await create(v1408, "T");
+            const other: BSVersion = { BSVersion: "1.40.8", name: "Other" };
+            installed.push(other);
+            await put(other, "UserData/cfg.json", "different");
+            await deps.versions.setVersionSyncInstanceId(v1408, null);
+            await service.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId });
+
+            const report = await service.describeConflict(other);
+
+            expect(report.hasBase).toBe(false);
+            expect(report.both.map(i => i.key)).toEqual(["file:UserData/cfg.json"]);
+        });
+    });
 });

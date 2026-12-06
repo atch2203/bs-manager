@@ -11,7 +11,8 @@ import { createJsonHashCache, ScannedFile, scanInstance } from "./instance-scann
 import { findNotReady, PullPorts, PullResult, recoverInterruptedPull, runPull } from "./pull-executor";
 import { runPush } from "./push-executor";
 import { RemoteStillSyncingError } from "./sync-errors";
-import { InstanceIndexEntry, ManifestGame, SyncManifest, SyncStatus } from "./sync-manifest.model";
+import { buildConflictReport, ConflictReport } from "./conflict-report";
+import { InstanceIndexEntry, LaunchSyncMode, ManifestGame, SyncManifest, SyncStatus } from "./sync-manifest.model";
 import { CONTENT_ROOTS, isContentPath } from "./sync-scope";
 import { InstanceSyncState, SyncStateRepository } from "./sync-state.repository";
 import { computeSyncStatus, fingerprint } from "./sync-status";
@@ -369,6 +370,30 @@ export class InstanceSyncService {
             await this.deps.versions.setVersionSyncInstanceId(outcome.version, link.instanceId);
             return outcome;
         });
+    }
+
+    public async getLaunchMode(version: BSVersion): Promise<LaunchSyncMode | null> {
+        const instanceId = (await this.deps.versions.getAllVersionMetadata(version))?.syncInstanceId;
+        const state = instanceId ? this.deps.state.get(instanceId) : null;
+        return state ? state.launchMode ?? "ask" : null;
+    }
+
+    public async setLaunchMode(version: BSVersion, mode: LaunchSyncMode): Promise<void> {
+        const link = await this.linked(version);
+        this.deps.state.save({ ...link.state, launchMode: mode });
+    }
+
+    /** Information-only list of what differs, relative to the last revision both sides agreed on. */
+    public async describeConflict(version: BSVersion): Promise<ConflictReport> {
+        const link = await this.linked(version);
+        const remote = await this.requireRemote(link.store, link.instanceId);
+        const lastSynced = link.state.lastSyncedRevision;
+        let base: SyncManifest | null = null;
+        if (lastSynced) {
+            base = lastSynced === remote.revision ? remote : await link.store.readHistoryManifest(link.instanceId, lastSynced).catch((): null => null);
+        }
+        const local = await classifyInstance(await this.scan(link.root, link.state), this.deps.createResolvers(version, link.root));
+        return buildConflictReport(base, local, remote);
     }
 
     public resolveConflict(version: BSVersion, keep: "local" | "remote"): Observable<Progression<unknown>> {

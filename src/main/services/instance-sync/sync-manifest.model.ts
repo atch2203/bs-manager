@@ -66,3 +66,6 @@ export interface InstanceIndexEntry {
 export type InstanceIndex = Record<string, InstanceIndexEntry>;
 
 export type SyncStatus = "in-sync" | "local-changed" | "remote-changed" | "conflict" | "remote-syncing";
+
+/** What happens around a launch from the BS Manager window. */
+export type LaunchSyncMode = "ask" | "auto" | "off";
