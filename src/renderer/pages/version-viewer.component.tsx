@@ -30,6 +30,8 @@ import { BsModsManagerService } from "renderer/services/bs-mods-manager.service"
 import { noop } from "shared/helpers/function.helpers";
 import { useTranslationV2 } from "renderer/hooks/use-translation.hook";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
+import { InstanceSyncService } from "renderer/services/instance-sync.service";
+import type { SyncStatus } from "main/services/instance-sync/sync-manifest.model";
 
 export function VersionViewer() {
 
@@ -44,16 +46,19 @@ export function VersionViewer() {
     const bsLauncher = useService(BSLauncherService);
     const notification = useService(NotificationService);
     const config = useService(ConfigurationService);
+    const instanceSync = useService(InstanceSyncService);
 
     const { state, pathname: url } = useLocation() as { state: BSVersion; pathname: string };
     const navigate = useNavigate();
     const [currentTabIndex, setCurrentTabIndex] = useState(0);
     const modsSlideRef = useRef<ModsSlideRef>(null);
+    const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
 
     useOnUpdate(() => {
 
         checkIsVersionOutaded();
         checkOutdatedMods();
+        refreshSyncStatus();
 
     }, [state]);
 
@@ -117,6 +122,26 @@ export function VersionViewer() {
         }
         navigate(`/bs-version/${version.BSVersion}`, { state: version });
     };
+    const refreshSyncStatus = () => {
+        if (state.steam || state.oculus) { return setSyncStatus(null); }
+        instanceSync.getStatus(state).then(setSyncStatus).catch(noop);
+    };
+    const syncSetup = async () => {
+        const synced = await instanceSync.setup(state);
+        if (synced && synced !== state) { return navigateToVersion(synced); }
+        refreshSyncStatus();
+    };
+    const syncPush = async () => {
+        await instanceSync.push(state);
+        refreshSyncStatus();
+    };
+    const syncPull = async () => {
+        const pulled = await instanceSync.pull(state);
+        if (pulled && pulled.name !== state.name) { return navigateToVersion(pulled); }
+        modsSlideRef?.current?.loadMods?.();
+        refreshSyncStatus();
+    };
+
     const openFolder = () => lastValueFrom(ipcService.sendV2("bs-version.open-folder", state));
     const verifyFiles = () => bsDownloader.verifyBsVersion(state);
 
@@ -215,6 +240,9 @@ export function VersionViewer() {
                 !state.steam && !state.oculus && { text: "pages.version-viewer.dropdown.edit", icon: "edit", onClick: edit },
                 !state.oculus && { text: "pages.version-viewer.dropdown.clone", icon: "copy", onClick: clone },
                 { text: "pages.version-viewer.dropdown.shared-folders", icon: "link", onClick: openShareFolderModal },
+                !state.steam && !state.oculus && !syncStatus && { text: "pages.version-viewer.dropdown.sync-setup", icon: "sync", onClick: syncSetup },
+                !!syncStatus && { text: `pages.version-viewer.dropdown.sync-push.${syncStatus}`, icon: "export", onClick: syncPush },
+                !!syncStatus && { text: `pages.version-viewer.dropdown.sync-pull.${syncStatus}`, icon: "download", onClick: syncPull },
                 { text: "pages.version-viewer.dropdown.create-shortcut", icon: "shortcut", onClick: createLaunchShortcut },
                 !state.steam && !state.oculus && { text: "pages.version-viewer.dropdown.uninstall", icon: "trash", onClick: uninstall }]} />
         </>

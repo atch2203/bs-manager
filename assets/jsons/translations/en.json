@@ -202,7 +202,22 @@
                 "edit": "Edit",
                 "uninstall": "Uninstall",
                 "create-shortcut": "Create a shortcut",
-                "shared-folders": "Shared Folders"
+                "shared-folders": "Shared Folders",
+                "sync-setup": "Sync instance…",
+                "sync-push": {
+                    "in-sync": "Push (in sync)",
+                    "local-changed": "Push (local changes)",
+                    "remote-changed": "Push (remote is newer)",
+                    "conflict": "Push (conflict)",
+                    "remote-syncing": "Push (remote syncing)"
+                },
+                "sync-pull": {
+                    "in-sync": "Pull (in sync)",
+                    "local-changed": "Pull (local changes)",
+                    "remote-changed": "Pull (remote is newer)",
+                    "conflict": "Pull (conflict)",
+                    "remote-syncing": "Pull (remote syncing)"
+                }
             }
         },
         "available-versions": {
@@ -375,6 +390,36 @@
         }
     },
     "notifications": {
+        "instance-sync": {
+            "pushed": {
+                "title": "Instance pushed",
+                "msg": "Your instance was saved to the sync folder."
+            },
+            "pulled": {
+                "title": "Instance pulled",
+                "msg": "Your instance now matches the sync folder."
+            },
+            "resolved": {
+                "title": "Conflict resolved",
+                "msg": "The other side was kept as a backup."
+            },
+            "still-syncing": {
+                "title": "Sync folder not ready",
+                "msg": "Your sync client is still downloading files. Try again in a moment."
+            },
+            "needs-game-version": {
+                "title": "Game version missing",
+                "msg": "Install the Beat Saber version this instance uses, then try again."
+            },
+            "missing-upstream": {
+                "title": "Some items are no longer available",
+                "msg": "A few maps or models could not be downloaded from BeatSaver/ModelSaber. Everything else was synced."
+            },
+            "error": {
+                "title": "Sync failed",
+                "msg": "Something went wrong while syncing. Check the logs for details."
+            }
+        },
         "types": {
             "error": "🚨 Error",
             "warning": "⚠️ Warning",
@@ -758,6 +803,27 @@
         }
     },
     "modals": {
+        "instance-sync": {
+            "conflict": {
+                "title": "Sync conflict",
+                "description": "{version} changed on this PC and in the sync folder since the last sync. Which version do you want to keep?",
+                "backup-note": "The version you don't keep is saved as a backup (locally in .sync-backups, or in the sync folder's history).",
+                "keep-local": "Keep this PC's",
+                "keep-remote": "Keep synced"
+            },
+            "setup": {
+                "title": "Sync instance",
+                "description": "Pick a folder your sync client (OneDrive, Dropbox, Syncthing…) keeps in sync between your PCs.",
+                "no-folder": "No folder selected",
+                "choose-folder": "Choose folder",
+                "create-title": "Upload this version as a new instance",
+                "create": "Create",
+                "existing-title": "Instances in this folder",
+                "no-instances": "No instances in this folder yet.",
+                "link": "Link here",
+                "pull-new": "Download as new version"
+            }
+        },
         "misc": {
             "remember-my-choice": "Remember my choice"
         },
