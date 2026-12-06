@@ -395,6 +395,10 @@
     },
     "notifications": {
         "instance-sync": {
+                "sync-invalid-exclude": {
+                    "title": "Invalid excluded path",
+                    "msg": "Excluded paths must be relative to the game folder (no \"..\" or absolute paths)."
+                },
                 "sync-store-unavailable": {
                     "title": "Sync folder not found",
                     "msg": "The sync folder (or this instance in it) is missing. Plug in the drive or start your sync client, or change the folder in Sync settings."
@@ -878,6 +882,9 @@
                     "never": "never",
                     "folder": "Sync folder",
                     "change-folder": "Change folder",
+                    "excludes": "Extra excluded paths",
+                    "excludes-help": "One path per line, relative to the game folder. End a folder with \"/\". Changes on these paths are never synced.",
+                    "default-excludes": "Always excluded:",
                     "status": {
                         "in-sync": "In sync",
                         "local-changed": "Changes on this PC not pushed yet",

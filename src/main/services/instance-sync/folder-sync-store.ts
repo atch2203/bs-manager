@@ -1,3 +1,4 @@
+import { Dirent } from "fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
 import path from "path";
 import { hashFile } from "main/helpers/fs.helpers";
@@ -147,6 +148,22 @@ export class FolderSyncStore implements SyncStore {
         await mkdir(dest, { recursive: true });
         for (const copyPath of copies) {
             await rename(copyPath, path.join(dest, path.basename(copyPath)));
+        }
+    }
+
+    public async pruneHistory(instanceId: string, keep: number): Promise<void> {
+        const historyDir = path.join(this.instanceDir(instanceId), "history");
+        const entries = await readdir(historyDir, { withFileTypes: true }).catch((): Dirent[] => []);
+        const revisions = await Promise.all(entries
+            .filter(e => e.isDirectory() && e.name !== "conflict-copies")
+            .map(async e => {
+                const manifest = await this.readHistoryManifest(instanceId, e.name).catch((): null => null);
+                const time = manifest?.createdAt ? Date.parse(manifest.createdAt) : (await stat(path.join(historyDir, e.name))).mtimeMs;
+                return { name: e.name, time };
+            }));
+        revisions.sort((a, b) => b.time - a.time);
+        for (const old of revisions.slice(keep)) {
+            await rm(path.join(historyDir, old.name), { recursive: true, force: true });
         }
     }
 

@@ -59,3 +59,7 @@ ipc.on("sync-get-info", (version, reply) => {
 ipc.on("sync-set-store-target", (args, reply) => {
     reply(from(getInstanceSyncService().setStoreTarget(args.version, args.storeTarget)));
 });
+
+ipc.on("sync-set-extra-excludes", (args, reply) => {
+    reply(from(getInstanceSyncService().setExtraExcludes(args.version, args.excludes)));
+});

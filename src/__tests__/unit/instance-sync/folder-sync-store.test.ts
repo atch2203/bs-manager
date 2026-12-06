@@ -167,4 +167,16 @@ describe("FolderSyncStore", () => {
         expect(await cached.hasFile("id-1", "UserData/cfg.json", { sha256: "seeded", size: 3 })).toBe(false);
         expect(await cached.hasFile("id-1", "UserData/cfg.json", { sha256: sha256("cfg"), size: 3 })).toBe(true);
     });
+
+    it("prunes history to the newest revisions", async () => {
+        for (let i = 1; i <= 12; i++) {
+            await store.archiveToHistory("id-1", `r${i}`, [], { ...manifest("id-1", `r${i}`), createdAt: new Date(Date.UTC(2026, 0, i)).toISOString() });
+        }
+        await mkdir(path.join(root, "id-1", "history", "conflict-copies"), { recursive: true });
+
+        await store.pruneHistory("id-1", 10);
+
+        const left = (await readdir(path.join(root, "id-1", "history"))).sort();
+        expect(left).toEqual(["conflict-copies", ...Array.from({ length: 10 }, (_, i) => `r${i + 3}`)].sort());
+    });
 });

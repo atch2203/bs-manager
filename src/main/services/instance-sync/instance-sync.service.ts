@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import path from "path";
-import { lstat, mkdir, readdir, unlink } from "fs/promises";
+import { lstat, mkdir, readdir, rm, unlink } from "fs/promises";
 import { copy } from "fs-extra";
 import { Observable, Subscriber } from "rxjs";
 import { Progression } from "main/helpers/fs.helpers";
@@ -40,6 +40,8 @@ export interface PullOutcome extends PullResult {
 }
 
 const DEFAULT_CLONE_COLOR = "#808080";
+/** Revisions kept in the sync folder's history/, and conflict backups kept per instance on this PC. */
+export const KEEP_REVISIONS = 10;
 const MAX_NAME_ATTEMPTS = 20;
 
 interface Linked {
@@ -158,6 +160,15 @@ export class InstanceSyncService {
 
     private backupRoot(instanceId: string): string {
         return path.join(this.deps.versionsDirectory(), ".sync-backups", instanceId);
+    }
+
+    /** Keep the newest conflict backups (timestamp folders); pull journals are handled by recovery. */
+    private async pruneLocalBackups(instanceId: string): Promise<void> {
+        const dir = this.backupRoot(instanceId);
+        const stamps = (await readdir(dir).catch((): string[] => [])).filter(d => !d.startsWith("pull-")).sort().reverse();
+        for (const old of stamps.slice(KEEP_REVISIONS)) {
+            await rm(path.join(dir, old), { recursive: true, force: true });
+        }
     }
 
     /** Undo pulls that crashed (power loss, killed process) before their own rollback could run. */
@@ -331,6 +342,7 @@ export class InstanceSyncService {
         }), outer);
         await cache.save();
         this.markSynced(link.state, manifest.revision, await this.scan(link.root, link.state));
+        await link.store.pruneHistory(link.instanceId, KEEP_REVISIONS).catch((): void => undefined);
         return manifest;
     }
 
@@ -438,6 +450,7 @@ export class InstanceSyncService {
             storeTarget: state.storeTarget,
             launchMode: state.launchMode ?? "ask",
             lastSyncedAt: state.lastSyncedAt,
+            extraExcludes: state.extraExcludes ?? [],
         };
         try {
             info.status = await this.getStatus(version);
@@ -445,6 +458,20 @@ export class InstanceSyncService {
             info.errorCode = (e as CustomError)?.code ?? "unknown";
         }
         return info;
+    }
+
+    /**
+     * Replace the user's extra excluded paths. Entries are normalised to forward slashes;
+     * a trailing "/" means a folder. Paths must stay inside the instance.
+     */
+    public async setExtraExcludes(version: BSVersion, excludes: string[]): Promise<void> {
+        const link = await this.linked(version);
+        const cleaned = [...new Set(excludes.map(e => e.trim().replace(/\\/g, "/")).filter(Boolean))];
+        const invalid = cleaned.filter(e => e.startsWith("/") || /^[a-zA-Z]:/.test(e) || e.split("/").some(seg => seg === ".." || seg === "."));
+        if (invalid.length) {
+            throw new CustomError("Excluded paths must be relative to the game folder", "sync-invalid-exclude", invalid);
+        }
+        this.deps.state.save({ ...link.state, extraExcludes: cleaned });
     }
 
     /** Point this PC at another copy of the same instance (e.g. the sync client's folder moved). */
@@ -486,6 +513,7 @@ export class InstanceSyncService {
                 for (const f of (await this.scan(link.root, link.state)).filter(file => isContentPath(file.path))) {
                     await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
                 }
+                await this.pruneLocalBackups(link.instanceId);
                 result = await forward(this.pull(version, true), subscriber);
             }
             await link.store.archiveConflictCopies(link.instanceId);

@@ -339,14 +339,26 @@ describe("renderer InstanceSyncService", () => {
         });
 
         it("keeps the folder when it was not changed", async () => {
-            const info = { linked: true, status: "in-sync", storeTarget: "/old", launchMode: "ask" };
+            const info = { linked: true, status: "in-sync", storeTarget: "/old", launchMode: "ask", extraExcludes: [] as string[] };
             const sendV2 = jest.fn((channel: string) => (channel === "sync-get-info" ? of(info) : of(undefined)));
             const { service, modals } = createService(sendV2);
-            modals.openModal.mockResolvedValue({ exitCode: 0, data: { mode: "off", storeTarget: "/old" } });
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: { mode: "off", storeTarget: "/old", extraExcludes: [] } });
 
             await service.openSettings(version);
 
             expect(sendV2).not.toHaveBeenCalledWith("sync-set-store-target", expect.anything());
+            expect(sendV2).not.toHaveBeenCalledWith("sync-set-extra-excludes", expect.anything());
         });
+    });
+
+    it("saves changed excluded paths from the settings window", async () => {
+        const info = { linked: true, status: "in-sync", storeTarget: "/s", launchMode: "ask", extraExcludes: ["UserData/Old/"] };
+        const sendV2 = jest.fn((channel: string) => (channel === "sync-get-info" ? of(info) : of(undefined)));
+        const { service, modals } = createService(sendV2);
+        modals.openModal.mockResolvedValue({ exitCode: 0, data: { mode: "ask", storeTarget: "/s", extraExcludes: ["UserData/Big/"] } });
+
+        await service.openSettings(version);
+
+        expect(sendV2).toHaveBeenCalledWith("sync-set-extra-excludes", { version, excludes: ["UserData/Big/"] });
     });
 });

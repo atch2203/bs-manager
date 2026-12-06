@@ -485,4 +485,52 @@ describe("InstanceSyncService", () => {
             expect(data.missingUpstream).toEqual([{ kind: "map", id: "gone", label: "1a (Song - Mapper)" }]);
         });
     });
+
+    describe("excludes and pruning", () => {
+        it("saves extra excluded paths and leaves them out of sync", async () => {
+            const { data: first } = await create(v1408, "T");
+            await put(v1408, "UserData/Big/cache.bin", "huge");
+
+            await service.setExtraExcludes(v1408, [" UserData\\Big\\ ", "", "UserData/Big/"]);
+
+            expect(deps.state.get(first.instanceId).extraExcludes).toEqual(["UserData/Big/"]);
+            expect(await service.getStatus(v1408)).toBe("in-sync");
+            const info = await service.getSyncInfo(v1408);
+            expect(info.linked && info.extraExcludes).toEqual(["UserData/Big/"]);
+        });
+
+        it("rejects excludes that point outside the instance", async () => {
+            await create(v1408, "T");
+
+            await expect(service.setExtraExcludes(v1408, ["../etc/"])).rejects.toMatchObject({ code: "sync-invalid-exclude" });
+            await expect(service.setExtraExcludes(v1408, ["/abs/path"])).rejects.toMatchObject({ code: "sync-invalid-exclude" });
+        });
+
+        it("keeps only the 10 newest local conflict backups", async () => {
+            const { data: first } = await create(v1408, "T");
+            const backups = path.join(versionsDir, ".sync-backups", first.instanceId);
+            for (let i = 0; i < 12; i++) {
+                await mkdir(path.join(backups, `2026-01-${String(i + 1).padStart(2, "0")}T00-00-00-000Z`), { recursive: true });
+            }
+            deps.state.save({ ...deps.state.get(first.instanceId), lastSyncedRevision: "older" });
+            await put(v1408, "UserData/cfg.json", "local edit");
+
+            await lastValueFrom(service.resolveConflict(v1408, "remote"));
+
+            const left = (await readdir(backups)).filter(d => !d.startsWith("pull-"));
+            expect(left).toHaveLength(10);
+            expect(left).not.toContain("2026-01-01T00-00-00-000Z");
+        });
+
+        it("prunes remote history after a push", async () => {
+            const { data: first } = await create(v1408, "T");
+            for (let i = 0; i < 12; i++) {
+                await put(v1408, "UserData/cfg.json", `v${i + 2}`);
+                await lastValueFrom(service.push(v1408));
+            }
+
+            const history = (await readdir(path.join(syncRoot, first.instanceId, "history")));
+            expect(history.length).toBeLessThanOrEqual(10);
+        });
+    });
 });

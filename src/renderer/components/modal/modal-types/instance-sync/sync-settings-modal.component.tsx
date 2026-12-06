@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { lastValueFrom } from "rxjs";
 import type { LaunchSyncMode, SyncInfo } from "main/services/instance-sync/sync-manifest.model";
+import { DEFAULT_SYNC_EXCLUDES } from "main/services/instance-sync/sync-scope";
 import { BsmButton } from "renderer/components/shared/bsm-button.component";
 import { useService } from "renderer/hooks/use-service.hook";
 import { useTranslation } from "renderer/hooks/use-translation.hook";
@@ -12,6 +13,7 @@ const MODES: LaunchSyncMode[] = ["ask", "auto", "off"];
 export interface SyncSettingsResult {
     mode: LaunchSyncMode;
     storeTarget: string;
+    extraExcludes: string[];
 }
 
 type LinkedInfo = Extract<SyncInfo, { linked: true }>;
@@ -21,6 +23,8 @@ export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> =
     const ipc = useService(IpcService);
     const [mode, setMode] = useState<LaunchSyncMode>(data.launchMode ?? "ask");
     const [storeTarget, setStoreTarget] = useState(data.storeTarget);
+    const [excludesText, setExcludesText] = useState((data.extraExcludes ?? []).join("\n"));
+    const extraExcludes = excludesText.split("\n").map(line => line.trim()).filter(Boolean);
 
     const changeFolder = async () => {
         const res = await lastValueFrom(ipc.sendV2("choose-folder", { defaultPath: storeTarget }));
@@ -60,9 +64,19 @@ export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> =
                     </span>
                 </label>
             ))}
+            <p className="mt-3 font-bold">{t("modals.instance-sync.settings.excludes")}</p>
+            <p className="text-sm opacity-70">{t("modals.instance-sync.settings.excludes-help")}</p>
+            <textarea
+                className="mt-1 w-full h-20 rounded-md bg-light-main-color-1 dark:bg-main-color-1 px-2 py-1 font-mono text-sm"
+                placeholder="UserData/SomeMod/Cache/"
+                value={excludesText}
+                onChange={e => setExcludesText(e.target.value)}
+            />
+            <p className="text-xs opacity-60">{t("modals.instance-sync.settings.default-excludes")} {DEFAULT_SYNC_EXCLUDES.join(", ")}</p>
+
             <div className="grid grid-flow-col grid-cols-2 gap-4 mt-4">
                 <BsmButton typeColor="cancel" className="rounded-md text-center transition-all" withBar={false} text="misc.cancel" onClick={() => resolver({ exitCode: ModalExitCode.CANCELED })} />
-                <BsmButton typeColor="primary" className="rounded-md text-center transition-all" withBar={false} text="modals.instance-sync.settings.save" onClick={() => resolver({ exitCode: ModalExitCode.COMPLETED, data: { mode, storeTarget } })} />
+                <BsmButton typeColor="primary" className="rounded-md text-center transition-all" withBar={false} text="modals.instance-sync.settings.save" onClick={() => resolver({ exitCode: ModalExitCode.COMPLETED, data: { mode, storeTarget, extraExcludes } })} />
             </div>
         </div>
     );

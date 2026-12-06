@@ -82,4 +82,6 @@ export type SyncInfo =
           storeTarget: string;
           launchMode: LaunchSyncMode;
           lastSyncedAt?: string;
+          /** User-added excluded paths (defaults are always excluded). */
+          extraExcludes: string[];
       };

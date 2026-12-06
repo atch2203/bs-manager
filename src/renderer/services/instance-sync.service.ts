@@ -69,6 +69,7 @@ export class InstanceSyncService {
             case "sync-remote-missing":
             case "sync-unsupported-version":
             case "sync-not-linked":
+            case "sync-invalid-exclude":
                 logRenderError("Instance sync refused", error);
                 this.notifications.notifyWarning({ title: `${NOTIF}.${code}.title`, desc: `${NOTIF}.${code}.msg` });
                 return;
@@ -239,6 +240,10 @@ export class InstanceSyncService {
                 await lastValueFrom(this.ipc.sendV2("sync-set-store-target", { version, storeTarget: res.data.storeTarget }), { defaultValue: undefined });
             }
             await lastValueFrom(this.ipc.sendV2("sync-set-launch-mode", { version, mode: res.data.mode }), { defaultValue: undefined });
+            const excludes = res.data.extraExcludes ?? info.extraExcludes;
+            if (JSON.stringify(excludes) !== JSON.stringify(info.extraExcludes ?? [])) {
+                await lastValueFrom(this.ipc.sendV2("sync-set-extra-excludes", { version, excludes }), { defaultValue: undefined });
+            }
         } catch (e) {
             await this.handleError(version, e);
         }

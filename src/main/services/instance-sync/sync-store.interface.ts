@@ -31,4 +31,6 @@ export interface SyncStore {
     findConflictCopies(instanceId?: string): Promise<string[]>;
     /** Move conflict copies into history/conflict-copies/<timestamp>/ once the user resolved the conflict. */
     archiveConflictCopies(instanceId: string): Promise<void>;
+    /** Delete all but the `keep` newest revisions in history/ (conflict-copies is left alone). */
+    pruneHistory(instanceId: string, keep: number): Promise<void>;
 }

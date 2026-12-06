@@ -191,6 +191,7 @@ export interface IpcChannelMapping {
     "sync-unlink": { request: BSVersion, response: void };
     "sync-get-info": { request: BSVersion, response: SyncInfo };
     "sync-set-store-target": { request: { version: BSVersion; storeTarget: string }, response: void };
+    "sync-set-extra-excludes": { request: { version: BSVersion; excludes: string[] }, response: void };
 
     /* ** OTHERS (if your IPC channel is not in a "-ipcs" file, put it here) ** */
     "shortcut-launch-options": { request: void, response: LaunchOption };
