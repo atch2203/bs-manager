@@ -1,5 +1,5 @@
 import path from "path";
-import { copy, outputJson, pathExists, readJson, remove } from "fs-extra";
+import { copy, move, outputJson, pathExists, readJson, remove } from "fs-extra";
 import { Observable } from "rxjs";
 import { Progression } from "main/helpers/fs.helpers";
 import { validateRemoteManifest } from "./manifest-validation";
@@ -40,6 +40,8 @@ export interface PullArgs {
     ports: PullPorts;
     /** Unique per pull; holds the rollback copy and journal. */
     backupDir: string;
+    /** When set, the copy of everything the pull replaced is kept here after success instead of being deleted. */
+    keepBackupDir?: string;
     platform?: NodeJS.Platform;
 }
 
@@ -134,6 +136,12 @@ export class PullBackup {
     public discard(): Promise<void> {
         return remove(this.backupDir);
     }
+
+    /** Keep the copies as a permanent backup (no journal, so it is never "recovered"). */
+    public async keep(destDir: string): Promise<void> {
+        await remove(path.join(this.backupDir, JOURNAL_FILE));
+        await move(this.backupDir, destDir);
+    }
 }
 
 /** Undo a pull that crashed before it could roll back or finish. No-op if backupDir holds no journal. */
@@ -222,7 +230,11 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
                 throw e;
             }
 
-            await backup.discard();
+            if (args.keepBackupDir && backup.backedUp.length) {
+                await backup.keep(args.keepBackupDir);
+            } else {
+                await backup.discard();
+            }
             subscriber.next({ current: steps, total: steps, data: { manifest: remote, missingUpstream } });
             subscriber.complete();
         })().catch(e => subscriber.error(e));

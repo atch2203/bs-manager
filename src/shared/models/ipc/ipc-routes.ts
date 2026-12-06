@@ -183,8 +183,8 @@ export interface IpcChannelMapping {
     "sync-pull-new-instance": { request: { storeTarget: string; instanceId: string }, response: Progression<BSVersion> };
     "sync-get-status": { request: BSVersion, response: SyncStatus };
     "sync-push": { request: BSVersion, response: Progression<SyncManifest> };
-    "sync-pull": { request: BSVersion, response: Progression<PullOutcome> };
-    "sync-resolve-conflict": { request: { version: BSVersion; keep: "local" | "remote" }, response: Progression<unknown> };
+    "sync-pull": { request: { version: BSVersion; allowShared?: boolean }, response: Progression<PullOutcome> };
+    "sync-resolve-conflict": { request: { version: BSVersion; keep: "local" | "remote"; allowShared?: boolean }, response: Progression<unknown> };
     "sync-get-launch-mode": { request: BSVersion, response: LaunchSyncMode | null };
     "sync-set-launch-mode": { request: { version: BSVersion; mode: LaunchSyncMode }, response: void };
     "sync-describe-conflict": { request: BSVersion, response: ConflictReport };
@@ -194,7 +194,7 @@ export interface IpcChannelMapping {
     "sync-set-extra-excludes": { request: { version: BSVersion; excludes: string[] }, response: void };
     "sync-export-zip": { request: { version: BSVersion; outPath: string }, response: Progression<string> };
     "sync-read-zip": { request: string, response: ZipInstanceInfo };
-    "sync-import-zip": { request: { zipPath: string; mode: "new" | "update" }, response: Progression<ZipImportOutcome> };
+    "sync-import-zip": { request: { zipPath: string; mode: "new" | "update"; allowShared?: boolean }, response: Progression<ZipImportOutcome> };
 
     /* ** OTHERS (if your IPC channel is not in a "-ipcs" file, put it here) ** */
     "shortcut-launch-options": { request: void, response: LaunchOption };

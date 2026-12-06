@@ -442,8 +442,8 @@
                     "msg": "The sync folder could not be checked. Launching without syncing."
                 },
             "sync-linked-content": {
-                "title": "Shared folders are linked",
-                "msg": "This version uses shared folders (Shared Folders menu). Unlink them before pulling, so other versions are not changed."
+                "title": "Shared folders",
+                "msg": "This version uses shared folders. Confirm to sync into them, or remove the links in the Shared Folders menu."
             },
             "sync-duplicate-link": {
                 "title": "Instance linked twice",
@@ -874,6 +874,13 @@
     },
     "modals": {
         "instance-sync": {
+                "shared-folders": {
+                    "title": "Shared folders",
+                    "description": "{version} uses shared folders. Syncing will add, change and delete files in them:",
+                    "shared-with": "These versions use the same folders and will change too: {versions}",
+                    "backup-note": "Everything that is replaced or deleted is kept in .sync-backups first.",
+                    "confirm": "Sync shared folders"
+                },
                 "import-zip": {
                     "title": "Import sync zip",
                     "description": "Mods, maps and models are downloaded again. Importing never links the version to the zip.",

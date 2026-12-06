@@ -759,4 +759,87 @@ describe("InstanceSyncService", () => {
             expect(await pathExists(zipPath())).toBe(false);
         });
     });
+
+    describe("pulling into shared folders", () => {
+        const sha = (c: string) => crypto.createHash("sha256").update(c).digest("hex");
+        let shared: string;
+
+        const shareCustomLevels = async (v: BSVersion) => {
+            await mkdir(path.join(folderOf(v), "Beat Saber_Data"), { recursive: true });
+            await symlink(shared, path.join(folderOf(v), "Beat Saber_Data", "CustomLevels"), "junction");
+        };
+
+        beforeEach(async () => {
+            shared = await mkdtemp(path.join(base, "shared-"));
+            await mkdir(path.join(shared, "OldMap"), { recursive: true });
+            await writeFile(path.join(shared, "OldMap", "info.dat"), "old map");
+        });
+
+        const remoteWithEditedMap = async () => {
+            const { data: first } = await create(v1408, "T");
+            const store = new FolderSyncStore(syncRoot);
+            const src = path.join(base, "edited.dat");
+            await writeFile(src, "edited");
+            await store.writeFile(first.instanceId, "Beat Saber_Data/CustomLevels/Edited/info.dat", src);
+            await store.writeManifest({ ...first, revision: "r2", parentRevision: first.revision, files: { ...first.files, "Beat Saber_Data/CustomLevels/Edited/info.dat": { sha256: sha("edited"), size: 6 } } });
+            return first;
+        };
+
+        it("asks before pulling into shared folders, naming them and the other versions using them", async () => {
+            await remoteWithEditedMap();
+            await shareCustomLevels(v1408);
+            const other: BSVersion = { BSVersion: "1.39.1", name: "Old" };
+            installed.push(other);
+            await shareCustomLevels(other);
+
+            await expect(lastValueFrom(service.pull(v1408))).rejects.toMatchObject({
+                code: "sync-linked-content",
+                data: { folders: ["Beat Saber_Data/CustomLevels/"], sharedWith: ["Old"] },
+            });
+        });
+
+        it("pulls through the link when allowed and keeps a backup of what it replaced", async () => {
+            await shareCustomLevels(v1408);
+            const { data: first } = await create(v1408, "T");
+            const store = new FolderSyncStore(syncRoot);
+            const src = path.join(base, "edited.dat");
+            await writeFile(src, "edited");
+            await store.writeFile(first.instanceId, "Beat Saber_Data/CustomLevels/Edited/info.dat", src);
+            const files: SyncManifest["files"] = { ...first.files, "Beat Saber_Data/CustomLevels/Edited/info.dat": { sha256: sha("edited"), size: 6 } };
+            delete files["Beat Saber_Data/CustomLevels/OldMap/info.dat"];
+            await store.writeManifest({ ...first, revision: "r2", parentRevision: first.revision, files });
+
+            await lastValueFrom(service.pull(v1408, { allowShared: true }));
+
+            expect((await lstat(path.join(folderOf(v1408), "Beat Saber_Data", "CustomLevels"))).isSymbolicLink()).toBe(true);
+            expect(await readFile(path.join(shared, "Edited", "info.dat"), "utf-8")).toBe("edited");
+            expect(await pathExists(path.join(shared, "OldMap", "info.dat"))).toBe(false);
+            const backups = await readdir(path.join(versionsDir, ".sync-backups", first.instanceId));
+            const kept = backups.find(b => b.endsWith("-shared"));
+            expect(await readFile(path.join(versionsDir, ".sync-backups", first.instanceId, kept, "Beat Saber_Data", "CustomLevels", "OldMap", "info.dat"), "utf-8")).toBe("old map");
+        });
+
+        it("passes the permission through conflict resolution", async () => {
+            const first = await remoteWithEditedMap();
+            deps.state.save({ ...deps.state.get(first.instanceId), lastSyncedRevision: "older" });
+            await shareCustomLevels(v1408);
+
+            await expect(lastValueFrom(service.resolveConflict(v1408, "remote"))).rejects.toMatchObject({ code: "sync-linked-content" });
+            await lastValueFrom(service.resolveConflict(v1408, "remote", { allowShared: true }));
+
+            expect(await readFile(path.join(shared, "Edited", "info.dat"), "utf-8")).toBe("edited");
+        });
+
+        it("passes the permission through a zip update", async () => {
+            await create(v1408, "T");
+            const zip = path.join(base, "export.zip");
+            await lastValueFrom(service.exportZip(v1408, zip));
+            await shareCustomLevels(v1408);
+
+            await expect(lastValueFrom(service.importZip({ zipPath: zip, mode: "update" }))).rejects.toMatchObject({ code: "sync-linked-content" });
+            await lastValueFrom(service.importZip({ zipPath: zip, mode: "update", allowShared: true }));
+
+            expect(await pathExists(path.join(shared, "OldMap", "info.dat"))).toBe(false);
+        });
+    });
 });

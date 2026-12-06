@@ -28,12 +28,12 @@ ipc.on("sync-push", (version, reply) => {
     reply(getInstanceSyncService().push(version));
 });
 
-ipc.on("sync-pull", (version, reply) => {
-    reply(getInstanceSyncService().pull(version));
+ipc.on("sync-pull", (args, reply) => {
+    reply(getInstanceSyncService().pull(args.version, { allowShared: args.allowShared }));
 });
 
 ipc.on("sync-resolve-conflict", (args, reply) => {
-    reply(getInstanceSyncService().resolveConflict(args.version, args.keep));
+    reply(getInstanceSyncService().resolveConflict(args.version, args.keep, { allowShared: args.allowShared }));
 });
 
 ipc.on("sync-get-launch-mode", (version, reply) => {

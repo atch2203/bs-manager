@@ -18,6 +18,7 @@ jest.mock("renderer/components/modal/modal-types/instance-sync/push-after-exit-m
 jest.mock("renderer/components/modal/modal-types/instance-sync/sync-settings-modal.component", () => ({ SyncSettingsModal: "SyncSettingsModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/unlink-sync-modal.component", () => ({ UnlinkSyncModal: "UnlinkSyncModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/import-zip-modal.component", () => ({ ImportZipModal: "ImportZipModal" }));
+jest.mock("renderer/components/modal/modal-types/instance-sync/shared-folders-modal.component", () => ({ SharedFoldersModal: "SharedFoldersModal" }));
 
 const version: BSVersion = { BSVersion: "1.40.8" };
 
@@ -135,7 +136,7 @@ describe("renderer InstanceSyncService", () => {
             const result = await service.beforeLaunch(version);
 
             expect(modals.openModal).toHaveBeenCalledWith("PrePullModal", expect.anything());
-            expect(sendV2).toHaveBeenCalledWith("sync-pull", version);
+            expect(sendV2).toHaveBeenCalledWith("sync-pull", { version });
             expect(result).toEqual({ launch: true, version: pulled });
         });
 
@@ -434,5 +435,47 @@ describe("renderer InstanceSyncService", () => {
         expect(await service.importZip()).toEqual(created);
         expect(notifications.notifyWarning.mock.calls[0][0].desc).toContain("1a (Song - Mapper)");
         expect(notifications.notifySuccess).not.toHaveBeenCalled();
+    });
+
+    describe("shared folders", () => {
+        const linkedError = () => throwError(() => new CustomError("shared", "sync-linked-content", { folders: ["Beat Saber_Data/CustomLevels/"], sharedWith: ["Old"] }));
+
+        it("asks before pulling into shared folders and retries with permission", async () => {
+            const sendV2 = jest.fn((channel: string, args?: { allowShared?: boolean }) => {
+                if (channel === "sync-pull") {
+                    return args?.allowShared ? of({ current: 1, total: 1, data: { version, manifest: {}, missingUpstream: [] } }) : linkedError();
+                }
+                return of(undefined);
+            });
+            const { service, modals } = createService(sendV2);
+            modals.openModal.mockResolvedValue({ exitCode: 0 });
+
+            expect(await service.pull(version)).toEqual(version);
+            expect(modals.openModal).toHaveBeenCalledWith("SharedFoldersModal", { data: { version, folders: ["Beat Saber_Data/CustomLevels/"], sharedWith: ["Old"] } });
+            expect(sendV2).toHaveBeenCalledWith("sync-pull", { version, allowShared: true });
+        });
+
+        it("does not pull when the user declines", async () => {
+            const sendV2 = jest.fn((channel: string) => (channel === "sync-pull" ? linkedError() : of(undefined)));
+            const { service, modals } = createService(sendV2);
+            modals.openModal.mockResolvedValue({ exitCode: 2 });
+
+            expect(await service.pull(version)).toBeNull();
+            expect(sendV2).toHaveBeenCalledTimes(1);
+        });
+
+        it("asks during conflict resolution too", async () => {
+            const sendV2 = jest.fn((channel: string, args?: { allowShared?: boolean }) => {
+                if (channel === "sync-push") { return throwError(() => new CustomError("conflict", "sync-conflict")); }
+                if (channel === "sync-resolve-conflict") { return args?.allowShared ? of({ current: 1, total: 1 }) : linkedError(); }
+                return of(null);
+            });
+            const { service, modals } = createService(sendV2);
+            modals.openModal.mockImplementation(async (modal: string) => (modal === "SyncConflictModal" ? { exitCode: 0, data: "remote" } : { exitCode: 0 }));
+
+            await service.push(version);
+
+            expect(sendV2).toHaveBeenCalledWith("sync-resolve-conflict", { version, keep: "remote", allowShared: true });
+        });
     });
 });

@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import path from "path";
-import { lstat, mkdir, readdir, rm, unlink } from "fs/promises";
+import { lstat, mkdir, readdir, realpath, rm, unlink } from "fs/promises";
 import { copy } from "fs-extra";
 import { Observable, Subscriber } from "rxjs";
 import { Progression } from "main/helpers/fs.helpers";
@@ -162,11 +162,37 @@ export class InstanceSyncService {
         }
     }
 
-    private async assertNoLinkedContent(root: string): Promise<void> {
+    /**
+     * Pulling writes and deletes through shared (linked) content folders, which changes every version using them.
+     * Refuse unless the user allowed it; the error names the folders and the other versions sharing them.
+     * Resolves true when shared folders are involved (and allowed).
+     */
+    private async checkLinkedContent(root: string, allowShared = false): Promise<boolean> {
         const linked = await linkedContentRoots(root);
-        if (linked.length) {
-            throw new CustomError("Unlink shared folders before pulling into this version", "sync-linked-content", linked);
+        if (!linked.length) {
+            return false;
         }
+        if (allowShared) {
+            return true;
+        }
+        const sharedWith: string[] = [];
+        const targets = await Promise.all(linked.map(f => realpath(path.join(root, ...f.split("/").filter(Boolean))).catch((): string => null)));
+        for (const other of await this.deps.versions.getInstalledVersions()) {
+            const otherRoot = await this.deps.versions.getVersionPath(other).catch((): string => null);
+            if (!otherRoot || otherRoot === root) { continue; }
+            for (const [i, f] of linked.entries()) {
+                const otherTarget = await realpath(path.join(otherRoot, ...f.split("/").filter(Boolean))).catch((): string => null);
+                if (otherTarget && otherTarget === targets[i]) {
+                    sharedWith.push(other.name ?? other.BSVersion);
+                    break;
+                }
+            }
+        }
+        throw new CustomError("This version uses shared folders", "sync-linked-content", { folders: linked, sharedWith });
+    }
+
+    private sharedBackupDir(instanceId: string): string {
+        return path.join(this.backupRoot(instanceId), `${new Date().toISOString().replace(/[:.]/g, "-")}-shared`);
     }
 
     /** Turn inherited links into empty real folders so a pull never writes into content shared with other versions. */
@@ -271,9 +297,9 @@ export class InstanceSyncService {
         throw new CustomError("No free folder name for the instance", "VersionAlreadExist");
     }
 
-    private async pullInto(version: BSVersion, link: Linked, remote: SyncManifest, outer: Subscriber<Progression<unknown>>): Promise<PullOutcome> {
+    private async pullInto(version: BSVersion, link: Linked, remote: SyncManifest, outer: Subscriber<Progression<unknown>>, allowShared = false): Promise<PullOutcome> {
         await this.recoverInterruptedPulls(link.instanceId);
-        await this.assertNoLinkedContent(link.root);
+        const shared = await this.checkLinkedContent(link.root, allowShared);
         const files = await this.scan(link.root, link.state);
         const local = await classifyInstance(files, this.deps.createResolvers(version, link.root));
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -284,6 +310,7 @@ export class InstanceSyncService {
             local,
             ports: await this.deps.createPorts(version),
             backupDir: path.join(this.backupRoot(link.instanceId), `pull-${stamp}`),
+            keepBackupDir: shared ? this.sharedBackupDir(link.instanceId) : undefined,
         }), outer);
 
         // Items upstream no longer serves are remembered, and kept in the manifest by later pushes
@@ -418,10 +445,11 @@ export class InstanceSyncService {
         });
     }
 
-    public pull(version: BSVersion, force = false): Observable<Progression<PullOutcome>> {
+    public pull(version: BSVersion, opts: { force?: boolean; allowShared?: boolean } = {}): Observable<Progression<PullOutcome>> {
+        const { force = false, allowShared = false } = opts;
         return asProgress(async subscriber => {
             const link = await this.linked(version);
-            await this.assertNoLinkedContent(link.root);
+            await this.checkLinkedContent(link.root, allowShared);
             if (!force) {
                 const status = await this.statusOf(link);
                 if (status === "remote-syncing") {
@@ -438,7 +466,7 @@ export class InstanceSyncService {
             const remote = await this.requireRemote(link.store, link.instanceId);
 
             if (remote.game.version === version.BSVersion) {
-                return this.pullInto(version, link, remote, subscriber);
+                return this.pullInto(version, link, remote, subscriber, allowShared);
             }
 
             // Game version changed on the other PC: new folder for the new version; link moves only on success
@@ -588,8 +616,8 @@ export class InstanceSyncService {
     }
 
     /** Pull `remote` into `version` without recording it as a sync (the zip is not the sync folder). */
-    private async pullOnce(version: BSVersion, root: string, store: SyncStore, remote: SyncManifest, outer: Subscriber<Progression<unknown>>): Promise<PullResult> {
-        await this.assertNoLinkedContent(root);
+    private async pullOnce(version: BSVersion, root: string, store: SyncStore, remote: SyncManifest, outer: Subscriber<Progression<unknown>>, allowShared = false): Promise<PullResult> {
+        const shared = await this.checkLinkedContent(root, allowShared);
         const scanState = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
         const local = await classifyInstance(await this.scan(root, scanState), this.deps.createResolvers(version, root));
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -600,6 +628,7 @@ export class InstanceSyncService {
             local,
             ports: await this.deps.createPorts(version),
             backupDir: path.join(this.backupRoot(remote.instanceId), `pull-${stamp}`),
+            keepBackupDir: shared ? this.sharedBackupDir(remote.instanceId) : undefined,
         }), outer);
     }
 
@@ -659,7 +688,7 @@ export class InstanceSyncService {
     }
 
     /** "new": clone a version for the instance and fill it. "update": replace the linked version's content (backed up first). */
-    public importZip(opts: { zipPath: string; mode: "new" | "update" }): Observable<Progression<ZipImportOutcome>> {
+    public importZip(opts: { zipPath: string; mode: "new" | "update"; allowShared?: boolean }): Observable<Progression<ZipImportOutcome>> {
         return asProgress(async subscriber => this.withTempDir(async dir => {
             const { store, remote } = await this.openZip(opts.zipPath, dir);
             const missing = await findNotReady(store, remote.instanceId, remote.files);
@@ -691,7 +720,7 @@ export class InstanceSyncService {
                 throw new CustomError(`The zip is for Beat Saber ${remote.game.version}`, "sync-zip-game-mismatch", { gameVersion: remote.game.version });
             }
             const root = await this.deps.versions.getVersionPath(version);
-            await this.assertNoLinkedContent(root);
+            await this.checkLinkedContent(root, opts.allowShared);
             await this.recoverInterruptedPulls(remote.instanceId);
             const state = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
             const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -700,12 +729,12 @@ export class InstanceSyncService {
                 await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
             }
             await this.pruneLocalBackups(remote.instanceId);
-            const result = await this.pullOnce(version, root, store, remote, subscriber);
+            const result = await this.pullOnce(version, root, store, remote, subscriber, opts.allowShared);
             return { version, missingUpstream: result.missingUpstream };
         }));
     }
 
-    public resolveConflict(version: BSVersion, keep: "local" | "remote"): Observable<Progression<unknown>> {
+    public resolveConflict(version: BSVersion, keep: "local" | "remote", opts: { allowShared?: boolean } = {}): Observable<Progression<unknown>> {
         return asProgress(async subscriber => {
             const link = await this.linked(version);
             let result: unknown;
@@ -718,7 +747,7 @@ export class InstanceSyncService {
                     await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
                 }
                 await this.pruneLocalBackups(link.instanceId);
-                result = await forward(this.pull(version, true), subscriber);
+                result = await forward(this.pull(version, { force: true, allowShared: opts.allowShared }), subscriber);
             }
             await link.store.archiveConflictCopies(link.instanceId);
             return result;

@@ -6,6 +6,7 @@ import { PushAfterExitModal } from "renderer/components/modal/modal-types/instan
 import { SyncSettingsModal } from "renderer/components/modal/modal-types/instance-sync/sync-settings-modal.component";
 import { UnlinkSyncModal } from "renderer/components/modal/modal-types/instance-sync/unlink-sync-modal.component";
 import { ImportZipModal } from "renderer/components/modal/modal-types/instance-sync/import-zip-modal.component";
+import { SharedFoldersModal } from "renderer/components/modal/modal-types/instance-sync/shared-folders-modal.component";
 import { SyncSetupModal, SyncSetupResult } from "renderer/components/modal/modal-types/instance-sync/sync-setup-modal.component";
 import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
@@ -52,6 +53,29 @@ export class InstanceSyncService {
             desc: `${names.length} item(s) could not be downloaded: ${names.join(", ")}`,
             duration: 15000,
         });
+    }
+
+    /** Cancelled by the user at the shared-folders question: not an error. */
+    private static readonly DECLINED = Symbol("declined");
+
+    /**
+     * Run `op` without touching shared folders; if the version uses some, ask once and retry with permission.
+     * Rejects with DECLINED when the user says no.
+     */
+    private async withSharedConsent<T>(version: BSVersion, op: (allowShared: boolean) => Promise<T>): Promise<T> {
+        try {
+            return await op(false);
+        } catch (e) {
+            if ((e as CustomError)?.code !== "sync-linked-content") {
+                throw e;
+            }
+            const data = (e as CustomError).data as { folders?: string[]; sharedWith?: string[] } | undefined;
+            const res = await this.modals.openModal(SharedFoldersModal, { data: { version, folders: data?.folders ?? [], sharedWith: data?.sharedWith ?? [] } });
+            if (res.exitCode !== ModalExitCode.COMPLETED) {
+                throw InstanceSyncService.DECLINED;
+            }
+            return op(true);
+        }
     }
 
     /** Run a progress Observable behind the progress bar and resolve with its last data. */
@@ -114,12 +138,18 @@ export class InstanceSyncService {
             return { outcome: "launch", version };
         }
         try {
-            const result = await this.run(this.ipc.sendV2("sync-resolve-conflict", { version, keep: res.data }));
+            const keep = res.data;
+            const result = await this.withSharedConsent(version, allowShared => this.run(
+                this.ipc.sendV2("sync-resolve-conflict", allowShared ? { version, keep, allowShared } : { version, keep }),
+            ));
             this.notifications.notifySuccess({ title: `${NOTIF}.resolved.title`, desc: `${NOTIF}.resolved.msg` });
             // Keeping the synced copy can move the instance to another version folder (game version changed)
             const moved = (result as { version?: BSVersion } | undefined)?.version;
             return { outcome: "resolved", version: moved ?? version };
         } catch (e) {
+            if (e === InstanceSyncService.DECLINED) {
+                return { outcome: "cancel", version };
+            }
             logRenderError("Resolving sync conflict failed", e);
             this.notifications.notifyError({ title: `${NOTIF}.error.title`, desc: `${NOTIF}.error.msg` });
             return { outcome: "resolved", version };
@@ -296,7 +326,10 @@ export class InstanceSyncService {
             if (res.exitCode !== ModalExitCode.COMPLETED || !res.data) {
                 return null;
             }
-            const outcome = await this.run(this.ipc.sendV2("sync-import-zip", { zipPath, mode: res.data }));
+            const mode = res.data;
+            const outcome = await this.withSharedConsent(info.linkedVersion, allowShared => this.run(
+                this.ipc.sendV2("sync-import-zip", allowShared ? { zipPath, mode, allowShared } : { zipPath, mode }),
+            ));
             if (outcome?.missingUpstream?.length) {
                 this.warnMissing(outcome.missingUpstream);
             } else {
@@ -304,6 +337,9 @@ export class InstanceSyncService {
             }
             return outcome?.version ?? null;
         } catch (e) {
+            if (e === InstanceSyncService.DECLINED) {
+                return null;
+            }
             await this.handleError(null, e);
             return null;
         }
@@ -345,7 +381,9 @@ export class InstanceSyncService {
 
     public async pull(version: BSVersion): Promise<BSVersion | null> {
         try {
-            const outcome = await this.run(this.ipc.sendV2("sync-pull", version));
+            const outcome = await this.withSharedConsent(version, allowShared => this.run(
+                this.ipc.sendV2("sync-pull", allowShared ? { version, allowShared } : { version }),
+            ));
             if (outcome?.missingUpstream?.length) {
                 this.warnMissing(outcome.missingUpstream);
             } else {
@@ -353,6 +391,9 @@ export class InstanceSyncService {
             }
             return outcome?.version ?? version;
         } catch (e) {
+            if (e === InstanceSyncService.DECLINED) {
+                return null;
+            }
             await this.handleError(version, e);
             return null;
         }
