@@ -2,6 +2,7 @@ import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 
 import path from "path";
 import { hashFile } from "main/helpers/fs.helpers";
 import { InstanceIndex, InstanceIndexEntry, ManifestFileEntry, SyncManifest } from "./sync-manifest.model";
+import { RemoteStillSyncingError } from "./sync-errors";
 import { SyncStore } from "./sync-store.interface";
 
 const MANIFEST_FILE = "manifest.json";
@@ -34,13 +35,20 @@ async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
 }
 
 async function readJson<T>(filePath: string): Promise<T | null> {
+    let raw: string;
     try {
-        return JSON.parse(await readFile(filePath, "utf-8"));
+        raw = await readFile(filePath, "utf-8");
     } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "ENOENT") {
             return null;
         }
         throw e;
+    }
+    try {
+        return JSON.parse(raw);
+    } catch {
+        // A sync client is still writing it
+        throw new RemoteStillSyncingError([filePath]);
     }
 }
 
@@ -117,6 +125,19 @@ export class FolderSyncStore implements SyncStore {
         }
         await mkdir(path.dirname(readme), { recursive: true });
         await writeFile(readme, SYNC_README);
+    }
+
+    public async archiveConflictCopies(instanceId: string): Promise<void> {
+        const copies = await this.findConflictCopies(instanceId);
+        if (!copies.length) {
+            return;
+        }
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        const dest = path.join(this.instanceDir(instanceId), "history", "conflict-copies", stamp);
+        await mkdir(dest, { recursive: true });
+        for (const copyPath of copies) {
+            await rename(copyPath, path.join(dest, path.basename(copyPath)));
+        }
     }
 
     public async findConflictCopies(instanceId?: string): Promise<string[]> {

@@ -391,6 +391,26 @@
     },
     "notifications": {
         "instance-sync": {
+            "sync-linked-content": {
+                "title": "Shared folders are linked",
+                "msg": "This version uses shared folders (Shared Folders menu). Unlink them before pulling, so other versions are not changed."
+            },
+            "sync-duplicate-link": {
+                "title": "Instance linked twice",
+                "msg": "Another version folder is linked to the same sync instance. Unlink one of them first."
+            },
+            "sync-upstream-unreachable": {
+                "title": "Cannot reach BeatSaver/BeatMods/ModelSaber",
+                "msg": "Pulling needs to download mods, maps or models. Check your connection and try again; nothing was changed."
+            },
+            "sync-incompatible-names": {
+                "title": "Incompatible file names",
+                "msg": "The sync folder has file names this system cannot store (e.g. names differing only by case). Rename them on the other PC and push again."
+            },
+            "sync-invalid-manifest": {
+                "title": "Invalid sync data",
+                "msg": "The instance in the sync folder points outside the game folder. Nothing was changed."
+            },
             "pushed": {
                 "title": "Instance pushed",
                 "msg": "Your instance was saved to the sync folder."

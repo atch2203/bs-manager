@@ -5,7 +5,7 @@ import path from "path";
 import { lastValueFrom } from "rxjs";
 import { pathExists } from "fs-extra";
 import { FolderSyncStore } from "main/services/instance-sync/folder-sync-store";
-import { PullPorts, RemoteStillSyncingError, runPull } from "main/services/instance-sync/pull-executor";
+import { PullBackup, PullPorts, RemoteStillSyncingError, recoverInterruptedPull, runPull } from "main/services/instance-sync/pull-executor";
 import { ManifestContent, SyncManifest } from "main/services/instance-sync/sync-manifest.model";
 
 jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
@@ -36,8 +36,8 @@ describe("runPull", () => {
 
     const upload = async (rel: string, content: string) => store.writeFile("inst", rel, await put(tmp, rel, content));
 
-    const pull = (remote: SyncManifest, local: ManifestContent) =>
-        lastValueFrom(runPull({ store, root: instanceRoot, remote, local, ports, backupDir }));
+    const pull = (remote: SyncManifest, local: ManifestContent, platform?: NodeJS.Platform) =>
+        lastValueFrom(runPull({ store, root: instanceRoot, remote, local, ports, backupDir, platform }));
 
     beforeEach(async () => {
         instanceRoot = await mkdtemp(path.join(os.tmpdir(), "bsm-pull-inst-"));
@@ -46,10 +46,11 @@ describe("runPull", () => {
         tmp = await mkdtemp(path.join(os.tmpdir(), "bsm-pull-tmp-"));
         store = new FolderSyncStore(syncRoot);
         ports = {
-            installMods: jest.fn().mockResolvedValue(undefined),
+            ensureReachable: jest.fn().mockResolvedValue(undefined),
+            installMods: jest.fn().mockResolvedValue([]),
             uninstallMods: jest.fn().mockResolvedValue(undefined),
             runIpa: jest.fn().mockResolvedValue(undefined),
-            downloadMap: jest.fn().mockResolvedValue(true),
+            downloadMap: jest.fn(async map => `Beat Saber_Data/CustomLevels/${map.folder}`),
             downloadModel: jest.fn().mockResolvedValue(true),
         };
     });
@@ -80,7 +81,7 @@ describe("runPull", () => {
         await put(instanceRoot, "UserData/a.json", "old");
 
         await expect(pull(
-            remoteManifest({ files: { "UserData/new.json": entry("new") }, mods: [{ modId: 1, versionId: 1, name: "A", version: "1" }] }),
+            remoteManifest({ files: { "UserData/new.json": entry("new") }, mods: [{ modId: 1, versionId: 1, name: "A", version: "1", paths: [] }] }),
             { mods: [], maps: [], models: [], files: { "UserData/a.json": entry("old") } },
         )).rejects.toBeInstanceOf(RemoteStillSyncingError);
 
@@ -117,7 +118,7 @@ describe("runPull", () => {
 
     it("reports missing upstream items and applies the rest", async () => {
         await upload("UserData/a.json", "new");
-        ports.downloadMap.mockImplementation(async map => map.hash !== "gone");
+        ports.downloadMap.mockImplementation(async map => (map.hash === "gone" ? null : `Beat Saber_Data/CustomLevels/${map.folder}`));
 
         const result = await pull(
             remoteManifest({ files: { "UserData/a.json": entry("new") }, maps: [{ hash: "gone", folder: "G" }, { hash: "ok", folder: "O" }] }),
@@ -150,15 +151,104 @@ describe("runPull", () => {
     it("runs mod changes then IPA", async () => {
         const order: string[] = [];
         ports.uninstallMods.mockImplementation(async () => { order.push("uninstall"); });
-        ports.installMods.mockImplementation(async () => { order.push("install"); });
+        ports.installMods.mockImplementation(async () => { order.push("install"); return []; });
         ports.runIpa.mockImplementation(async () => { order.push("ipa"); });
 
         await pull(
-            remoteManifest({ mods: [{ modId: 3, versionId: 30, name: "C", version: "1" }] }),
-            { mods: [{ modId: 2, versionId: 20, name: "B", version: "1" }], maps: [], models: [], files: {} },
+            remoteManifest({ mods: [{ modId: 3, versionId: 30, name: "C", version: "1", paths: [] }] }),
+            { mods: [{ modId: 2, versionId: 20, name: "B", version: "1", paths: [] }], maps: [], models: [], files: {} },
         );
 
         expect(order).toEqual(["uninstall", "install", "ipa"]);
         expect(ports.uninstallMods).toHaveBeenCalledWith([2]);
+    });
+
+    it("aborts without changes when upstream services are unreachable (C1)", async () => {
+        await put(instanceRoot, "UserData/a.json", "old");
+        await upload("UserData/a.json", "new");
+        ports.ensureReachable.mockRejectedValue(new Error("offline"));
+
+        await expect(pull(
+            remoteManifest({ files: { "UserData/a.json": entry("new") }, maps: [{ hash: "h", folder: "M" }] }),
+            { mods: [], maps: [], models: [], files: { "UserData/a.json": entry("old") } },
+        )).rejects.toThrow("offline");
+
+        expect(await read("UserData/a.json")).toBe("old");
+        expect(ports.downloadMap).not.toHaveBeenCalled();
+    });
+
+    it("uninstalls mods before writing files so uploaded mod files survive (I1)", async () => {
+        await put(instanceRoot, "Plugins/X.dll", "beatmods X");
+        await upload("Plugins/X.dll", "edited X");
+        ports.uninstallMods.mockImplementation(async () => { await rm(path.join(instanceRoot, "Plugins/X.dll"), { force: true }); });
+
+        await pull(
+            remoteManifest({ files: { "Plugins/X.dll": entry("edited X") } }),
+            { mods: [{ modId: 9, versionId: 90, name: "X", version: "1", paths: ["Plugins/X.dll"] }], maps: [], models: [], files: {} },
+        );
+
+        expect(await read("Plugins/X.dll")).toBe("edited X");
+    });
+
+    it("reports mods that could not be installed (I3)", async () => {
+        const wanted = { modId: 3, versionId: 30, name: "C", version: "1", paths: [] as string[] };
+        ports.installMods.mockResolvedValue([wanted]);
+
+        const result = await pull(remoteManifest({ mods: [wanted] }), { mods: [], maps: [], models: [], files: {} });
+
+        expect(result.data.missingUpstream).toEqual([{ kind: "mod", id: "30" }]);
+    });
+
+    it("rolls back the folder a map download actually created (I12)", async () => {
+        ports.downloadMap.mockImplementation(async () => {
+            await put(instanceRoot, "Beat Saber_Data/CustomLevels/abc (Real Name)/info.dat", "map");
+            return "Beat Saber_Data/CustomLevels/abc (Real Name)";
+        });
+        ports.downloadModel.mockRejectedValue(new Error("boom"));
+
+        await expect(pull(
+            remoteManifest({ maps: [{ hash: "h", folder: "Manifest Name" }], models: [{ type: "saber" as never, hash: "m", file: "CustomSabers/n.saber" }] }),
+            { mods: [], maps: [], models: [], files: {} },
+        )).rejects.toThrow("boom");
+
+        expect(await pathExists(path.join(instanceRoot, "Beat Saber_Data/CustomLevels/abc (Real Name)"))).toBe(false);
+    });
+
+    it.each([
+        ["parent traversal", { files: { "../evil.txt": entry("x") } }],
+        ["absolute path", { files: { "/etc/evil": entry("x") } }],
+        ["out-of-scope file", { files: { "metadata.config": entry("x") } }],
+        ["game build file", { files: { "Beat Saber_Data/Managed/Main.dll": entry("x") } }],
+        ["map folder traversal", { maps: [{ hash: "h", folder: "../../x" }] }],
+        ["model outside model folders", { models: [{ type: "saber" as never, hash: "m", file: "UserData/x.saber" }] }],
+    ])("rejects unsafe manifest content: %s (I9)", async (_label, content) => {
+        await expect(pull(remoteManifest(content as Partial<ManifestContent>), { mods: [], maps: [], models: [], files: {} }))
+            .rejects.toMatchObject({ code: "sync-invalid-manifest" });
+        expect(ports.downloadMap).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["case collision", { "UserData/A.json": entry("a"), "UserData/a.json": entry("b") }],
+        ["illegal character", { "UserData/bad:name.json": entry("a") }],
+        ["trailing dot", { "UserData/name.": entry("a") }],
+    ])("rejects names Windows cannot hold: %s (I10)", async (_label, files) => {
+        await expect(pull(remoteManifest({ files }), { mods: [], maps: [], models: [], files: {} }, "win32"))
+            .rejects.toMatchObject({ code: "sync-incompatible-names" });
+    });
+
+    it("recovers an interrupted pull from its journal (I5)", async () => {
+        await put(instanceRoot, "UserData/a.json", "before");
+        const backup = new PullBackup(instanceRoot, backupDir);
+        await backup.track("UserData/a.json");
+        await backup.track("UserData/new.json");
+        await put(instanceRoot, "UserData/a.json", "half written");
+        await put(instanceRoot, "UserData/new.json", "partial");
+        // process "crashes" here: no restore, no discard
+
+        await recoverInterruptedPull(backupDir);
+
+        expect(await read("UserData/a.json")).toBe("before");
+        expect(await pathExists(path.join(instanceRoot, "UserData/new.json"))).toBe(false);
+        expect(await pathExists(backupDir)).toBe(false);
     });
 });

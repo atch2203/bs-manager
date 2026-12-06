@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
 import { BSLocalVersionService } from "main/services/bs-local-version.service";
@@ -101,5 +101,35 @@ describe("BSLocalVersionService sync instance link", () => {
         await service.setVersionSyncInstanceId({ BSVersion: "1.40.8" }, null);
 
         expect(JSON.parse(await readFile(path.join(tempDirectory, "metadata.config"), "utf-8"))).toEqual({ id: "v-1", store: "steam" });
+    });
+});
+
+describe("BSLocalVersionService clone and sync link (I8)", () => {
+    let tempDirectory: string;
+
+    beforeEach(async () => {
+        tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bs-manager-version-clone-"));
+    });
+
+    afterEach(async () => {
+        await rm(tempDirectory, { recursive: true, force: true });
+    });
+
+    it("does not copy the sync instance link into the clone", async () => {
+        const origin = path.join(tempDirectory, "1.40.8");
+        await mkdir(origin, { recursive: true });
+        await writeFile(path.join(origin, "metadata.config"), JSON.stringify({ id: "v-1", store: "steam", syncInstanceId: "inst-1" }));
+        const service = Object.assign(Object.create(BSLocalVersionService.prototype), {
+            METADATA_FILE: "metadata.config",
+            CUSTOM_VERSIONS_KEY: "custom",
+            getVersionPath: jest.fn(async (v: BSVersion) => path.join(tempDirectory, v.name ?? v.BSVersion)),
+            configService: { get: jest.fn(() => []), set: jest.fn() },
+        }) as unknown as BSLocalVersionService;
+
+        const clone = await service.cloneVersion({ BSVersion: "1.40.8" }, "Challenge", "#fff");
+
+        const cloned = JSON.parse(await readFile(path.join(tempDirectory, clone.name, "metadata.config"), "utf-8"));
+        expect(cloned.syncInstanceId).toBeUndefined();
+        expect(cloned.id).toBe("v-1");
     });
 });

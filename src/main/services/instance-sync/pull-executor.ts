@@ -1,35 +1,36 @@
 import path from "path";
-import { copy, pathExists, remove } from "fs-extra";
+import { copy, outputJson, pathExists, readJson, remove } from "fs-extra";
 import { Observable } from "rxjs";
 import { Progression } from "main/helpers/fs.helpers";
-import { CustomError } from "shared/models/exceptions/custom-error.class";
+import { validateRemoteManifest } from "./manifest-validation";
 import { diffForPull } from "./sync-diff";
-import { ManifestContent, ManifestMap, ManifestMod, ManifestModel, SyncManifest } from "./sync-manifest.model";
+import { RemoteStillSyncingError } from "./sync-errors";
+import { ManifestContent, ManifestFileEntry, ManifestMap, ManifestMod, ManifestModel, SyncManifest } from "./sync-manifest.model";
 import { SyncStore } from "./sync-store.interface";
 
 const CUSTOM_LEVELS = "Beat Saber_Data/CustomLevels";
+const JOURNAL_FILE = ".journal.json";
 
 /** Side effects pull needs from the rest of BS Manager (wired in InstanceSyncService). */
 export interface PullPorts {
-    installMods(mods: ManifestMod[]): Promise<void>;
+    /** Throws if a needed upstream service (BeatMods, BeatSaver, ModelSaber) cannot be reached. */
+    ensureReachable(needs: { mods: boolean; maps: boolean; models: boolean }): Promise<void>;
+    /** Resolves with the mods that could not be installed. */
+    installMods(mods: ManifestMod[]): Promise<ManifestMod[]>;
     uninstallMods(modIds: number[]): Promise<void>;
     runIpa(): Promise<void>;
-    /** Resolves false when upstream no longer has the map. */
-    downloadMap(map: ManifestMap): Promise<boolean>;
+    /** Resolves with the manifest path of the folder written, or null when upstream no longer has the map. */
+    downloadMap(map: ManifestMap): Promise<string | null>;
     /** Resolves false when upstream no longer has the model. */
     downloadModel(model: ManifestModel): Promise<boolean>;
 }
 
 export interface PullResult {
     manifest: SyncManifest;
-    missingUpstream: { kind: "map" | "model"; id: string }[];
+    missingUpstream: { kind: "map" | "model" | "mod"; id: string }[];
 }
 
-export class RemoteStillSyncingError extends CustomError {
-    constructor(missing: string[]) {
-        super(`Remote instance is still syncing (${missing.length} file(s) not ready)`, "sync-remote-still-syncing", missing);
-    }
-}
+export { RemoteStillSyncingError } from "./sync-errors";
 
 export interface PullArgs {
     store: SyncStore;
@@ -37,12 +38,32 @@ export interface PullArgs {
     remote: SyncManifest;
     local: ManifestContent;
     ports: PullPorts;
+    /** Unique per pull; holds the rollback copy and journal. */
     backupDir: string;
+    platform?: NodeJS.Platform;
+}
+
+/** Paths whose remote copy is missing or does not match the manifest yet. */
+export async function findNotReady(store: SyncStore, instanceId: string, files: Record<string, ManifestFileEntry>, paths: string[] = Object.keys(files)): Promise<string[]> {
+    const notReady: string[] = [];
+    for (const p of paths) {
+        if (!(await store.hasFile(instanceId, p, files[p]))) {
+            notReady.push(p);
+        }
+    }
+    return notReady;
+}
+
+interface Journal {
+    root: string;
+    backedUp: string[];
+    created: string[];
 }
 
 /**
  * Remembers the pre-pull state of every path the pull touches, so a failure can put it back.
  * Paths are manifest paths (files or folders) relative to the instance root.
+ * A journal is kept in backupDir so a crashed pull can be undone on the next run.
  */
 export class PullBackup {
     /** Paths that existed before the pull; their copy lives under backupDir. */
@@ -52,13 +73,33 @@ export class PullBackup {
 
     constructor(private readonly root: string, private readonly backupDir: string) {}
 
+    public static async fromJournal(backupDir: string): Promise<PullBackup | null> {
+        const journal: Journal | null = await readJson(path.join(backupDir, JOURNAL_FILE)).catch((): null => null);
+        if (!journal) {
+            return null;
+        }
+        const backup = new PullBackup(journal.root, backupDir);
+        backup.backedUp.push(...journal.backedUp);
+        backup.created.push(...journal.created);
+        return backup;
+    }
+
     private abs(base: string, manifestPath: string): string {
         return path.join(base, ...manifestPath.split("/"));
     }
 
+    private isTracked(manifestPath: string): boolean {
+        return this.backedUp.includes(manifestPath) || this.created.includes(manifestPath);
+    }
+
+    private saveJournal(): Promise<void> {
+        const journal: Journal = { root: this.root, backedUp: this.backedUp, created: this.created };
+        return outputJson(path.join(this.backupDir, JOURNAL_FILE), journal);
+    }
+
     /** Call before touching `manifestPath`. Tracks each path once. */
     public async track(manifestPath: string): Promise<void> {
-        if (this.backedUp.includes(manifestPath) || this.created.includes(manifestPath)) {
+        if (this.isTracked(manifestPath)) {
             return;
         }
         if (await pathExists(this.abs(this.root, manifestPath))) {
@@ -67,15 +108,25 @@ export class PullBackup {
         } else {
             this.created.push(manifestPath);
         }
+        await this.saveJournal();
+    }
+
+    /** Record a path something else created (e.g. a map download picking its own folder name). */
+    public async markCreated(manifestPath: string): Promise<void> {
+        if (this.isTracked(manifestPath)) {
+            return;
+        }
+        this.created.push(manifestPath);
+        await this.saveJournal();
     }
 
     /** Put every tracked path back the way it was before the pull. */
     public async restore(): Promise<void> {
-        for(const file of this.backedUp){
+        for (const file of this.backedUp) {
             await copy(this.abs(this.backupDir, file), this.abs(this.root, file));
         }
 
-        for(const file of this.created){
+        for (const file of this.created) {
             await remove(this.abs(this.root, file));
         }
     }
@@ -85,27 +136,40 @@ export class PullBackup {
     }
 }
 
+/** Undo a pull that crashed before it could roll back or finish. No-op if backupDir holds no journal. */
+export async function recoverInterruptedPull(backupDir: string): Promise<boolean> {
+    const backup = await PullBackup.fromJournal(backupDir);
+    if (!backup) {
+        return false;
+    }
+    await backup.restore();
+    await backup.discard();
+    return true;
+}
+
 export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
     return new Observable<Progression<PullResult>>(subscriber => {
         (async () => {
             const { store, root, remote, ports } = args;
-            const plan = diffForPull(args.local, remote);
             const id = remote.instanceId;
             const abs = (manifestPath: string) => path.join(root, ...manifestPath.split("/"));
 
-            // 1. Never touch anything unless every uploaded file is fully there (synced-folder clients lag).
-            const notReady: string[] = [];
-            for (const p of plan.writeFiles) {
-                if (!(await store.hasFile(id, p, remote.files[p]))) {
-                    notReady.push(p);
-                }
-            }
+            // 1. Checks that must pass before anything is touched
+            validateRemoteManifest(remote, args.platform);
+            const plan = diffForPull(args.local, remote);
+
+            const notReady = await findNotReady(store, id, remote.files, plan.writeFiles);
             if (notReady.length) {
                 throw new RemoteStillSyncingError(notReady);
             }
 
-            const steps = plan.deleteFiles.length + plan.deleteModelFiles.length + plan.deleteMapFolders.length
-                + plan.writeFiles.length + 3 + plan.downloadMaps.length + plan.downloadModels.length;
+            const needs = { mods: plan.installMods.length > 0, maps: plan.downloadMaps.length > 0, models: plan.downloadModels.length > 0 };
+            if (needs.mods || needs.maps || needs.models) {
+                await ports.ensureReachable(needs);
+            }
+
+            const steps = 3 + plan.deleteFiles.length + plan.deleteModelFiles.length + plan.deleteMapFolders.length
+                + plan.writeFiles.length + plan.downloadMaps.length + plan.downloadModels.length;
             let current = 0;
             const tick = () => subscriber.next({ current: ++current, total: steps });
 
@@ -113,7 +177,18 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
             const missingUpstream: PullResult["missingUpstream"] = [];
 
             try {
-                // 2. Local file changes (cheap, fully reversible)
+                // 2. Mods first: uninstalling can delete files the remote ships as uploaded files, so files come after
+                if (plan.uninstallModIds.length) { await ports.uninstallMods(plan.uninstallModIds); }
+                tick();
+                if (plan.installMods.length) {
+                    const failed = await ports.installMods(plan.installMods);
+                    failed.forEach(m => missingUpstream.push({ kind: "mod", id: String(m.versionId) }));
+                }
+                tick();
+                if (plan.uninstallModIds.length || plan.installMods.length) { await ports.runIpa(); }
+                tick();
+
+                // 3. Local file changes (fully reversible)
                 for (const p of [...plan.deleteFiles, ...plan.deleteModelFiles, ...plan.deleteMapFolders.map(f => `${CUSTOM_LEVELS}/${f}`)]) {
                     await backup.track(p);
                     await remove(abs(p));
@@ -125,18 +200,15 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
                     tick();
                 }
 
-                // 3. Mods, then IPA patching
-                if (plan.uninstallModIds.length) { await ports.uninstallMods(plan.uninstallModIds); }
-                tick();
-                if (plan.installMods.length) { await ports.installMods(plan.installMods); }
-                tick();
-                if (plan.uninstallModIds.length || plan.installMods.length) { await ports.runIpa(); }
-                tick();
-
                 // 4. Re-downloadable content
                 for (const map of plan.downloadMaps) {
                     await backup.track(`${CUSTOM_LEVELS}/${map.folder}`);
-                    if (!(await ports.downloadMap(map))) { missingUpstream.push({ kind: "map", id: map.hash }); }
+                    const written = await ports.downloadMap(map);
+                    if (written) {
+                        await backup.markCreated(written);
+                    } else {
+                        missingUpstream.push({ kind: "map", id: map.hash });
+                    }
                     tick();
                 }
                 for (const model of plan.downloadModels) {

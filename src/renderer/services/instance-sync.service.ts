@@ -51,7 +51,16 @@ export class InstanceSyncService {
         const code = (error as CustomError)?.code;
         switch (code) {
             case "sync-conflict":
+            case "sync-local-changes":
                 return this.resolveConflictFlow(version);
+            case "sync-linked-content":
+            case "sync-duplicate-link":
+            case "sync-upstream-unreachable":
+            case "sync-incompatible-names":
+            case "sync-invalid-manifest":
+                logRenderError("Instance sync refused", error);
+                this.notifications.notifyWarning({ title: `${NOTIF}.${code}.title`, desc: `${NOTIF}.${code}.msg` });
+                return;
             case "sync-remote-still-syncing":
                 this.notifications.notifyInfo({ title: `${NOTIF}.still-syncing.title`, desc: `${NOTIF}.still-syncing.msg` });
                 return;

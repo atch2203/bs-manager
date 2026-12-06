@@ -372,7 +372,11 @@ export class BSLocalVersionService {
             this.addCustomVersion(cloneVersion);
         }
 
-        return copyDirectoryWithJunctions(originPath, newPath).then(() => {
+        return copyDirectoryWithJunctions(originPath, newPath).then(async () => {
+            // A clone is a separate instance: never share the origin's sync link
+            if ((await this.getAllVersionMetadata(cloneVersion))?.syncInstanceId) {
+                await this.setVersionSyncInstanceId(cloneVersion, null);
+            }
             this.addCustomVersion(cloneVersion);
             return cloneVersion;
         }).catch((err: Error) => {

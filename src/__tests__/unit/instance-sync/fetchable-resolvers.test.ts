@@ -42,7 +42,7 @@ describe("fetchable resolvers", () => {
 
             const result = await r.matchMods([file("Plugins/SongCore.dll"), file("Libs/SongCoreLib.dll"), file("UserData/x.json")]);
 
-            expect(result.mods).toEqual([{ modId: 2, versionId: 20, name: "SongCore", version: "1.0.0" }]);
+            expect(result.mods).toEqual([{ modId: 2, versionId: 20, name: "SongCore", version: "1.0.0", paths: ["Libs/SongCoreLib.dll", "Plugins/SongCore.dll"] }]);
             expect([...result.claimedPaths].sort()).toEqual(["Libs/SongCoreLib.dll", "Plugins/SongCore.dll"]);
         });
 

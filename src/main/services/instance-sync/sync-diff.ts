@@ -12,6 +12,16 @@ export interface PullPlan {
     deleteModelFiles: string[];
 }
 
+const CUSTOM_LEVELS_PREFIX = "Beat Saber_Data/CustomLevels/";
+
+/** True if `manifestPath` belongs to anything the remote manifest describes. */
+export function remoteClaims(remote: SyncManifest, manifestPath: string): boolean {
+    if (manifestPath in remote.files) { return true; }
+    if (remote.mods.some(m => m.paths?.includes(manifestPath))) { return true; }
+    if (remote.models.some(m => m.file === manifestPath)) { return true; }
+    return remote.maps.some(m => manifestPath.startsWith(`${CUSTOM_LEVELS_PREFIX}${m.folder}/`));
+}
+
 export function diffForPull(local: ManifestContent, remote: SyncManifest): PullPlan {
     const localModVersions = new Set(local.mods.map(m => m.versionId));
     const remoteModIds = new Set(remote.mods.map(m => m.modId));
@@ -25,7 +35,9 @@ export function diffForPull(local: ManifestContent, remote: SyncManifest): PullP
         writeFiles: Object.entries(remote.files)
             .filter(([p, e]) => local.files[p]?.sha256 !== e.sha256)
             .map(([p]) => p),
-        deleteFiles: Object.keys(local.files).filter(p => !(p in remote.files)),
+        // Only delete what the remote claims in no category: a local file may be a remote map/mod/model
+        // that this side failed to recognise (e.g. BeatSaver or BeatMods unreachable)
+        deleteFiles: Object.keys(local.files).filter(p => !remoteClaims(remote, p)),
         installMods: remote.mods.filter(m => !localModVersions.has(m.versionId)),
         // A mod whose version changes is reinstalled, never uninstalled (that would remove the new version)
         uninstallModIds: local.mods.filter(m => !remoteModIds.has(m.modId)).map(m => m.modId),

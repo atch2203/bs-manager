@@ -40,53 +40,70 @@ export async function createJsonHashCache(filePath: string): Promise<HashCache &
     };
 }
 
+const PENDING_DIR = "IPA/Pending";
+
+async function walkFiles(
+    root: string,
+    absDir: string,
+    relDir: string,
+    opts: { extraExcludes?: string[]; cache?: HashCache },
+    visitedDirs: Set<string>,
+    onFile: (file: ScannedFile) => void,
+): Promise<void> {
+    const real = await realpath(absDir);
+    if (visitedDirs.has(real)) {
+        return;
+    }
+    visitedDirs.add(real);
+
+    const entries = await readdir(absDir, { withFileTypes: true });
+    for (const entry of entries) {
+        const absPath = path.join(absDir, entry.name);
+        const manifestPath = toManifestPath(relDir ? `${relDir}/${entry.name}` : entry.name);
+
+        // stat follows symlinks/junctions, so linked folders are scanned as regular folders
+        const st = await stat(absPath).catch((): null => null);
+        if (!st) {
+            continue;
+        }
+
+        if (st.isDirectory()) {
+            if (isInScope(`${manifestPath}/`, opts.extraExcludes)) {
+                await walkFiles(root, absPath, manifestPath, opts, visitedDirs, onFile);
+            }
+            continue;
+        }
+
+        if (!st.isFile() || !isInScope(manifestPath, opts.extraExcludes)) {
+            continue;
+        }
+
+        let sha256 = opts.cache?.get(absPath, st.size, st.mtimeMs);
+        if (!sha256) {
+            sha256 = await hashFile(absPath, "sha256");
+            opts.cache?.set(absPath, st.size, st.mtimeMs, sha256);
+        }
+
+        onFile({ path: manifestPath, absPath, size: st.size, mtimeMs: st.mtimeMs, sha256 });
+    }
+}
+
+/**
+ * Scan the instance as the game will see it after its next launch: files waiting in IPA/Pending
+ * (mods installed but not yet moved by IPA) are reported at their final path and win over installed copies.
+ */
 export async function scanInstance(root: string, opts: { extraExcludes?: string[]; cache?: HashCache }): Promise<ScannedFile[]> {
-    const result: ScannedFile[] = [];
-    const visitedDirs = new Set<string>();
+    const byPath = new Map<string, ScannedFile>();
 
-    const walk = async (absDir: string, relDir: string): Promise<void> => {
-        const real = await realpath(absDir);
-        if (visitedDirs.has(real)) {
-            return;
-        }
-        visitedDirs.add(real);
+    await walkFiles(root, root, "", opts, new Set(), file => byPath.set(file.path, file));
 
-        const entries = await readdir(absDir, { withFileTypes: true });
-        for (const entry of entries) {
-            const absPath = path.join(absDir, entry.name);
-            const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
-            const manifestPath = toManifestPath(relPath);
+    const pendingRoot = path.join(root, ...PENDING_DIR.split("/"));
+    if (await stat(pendingRoot).then(st => st.isDirectory()).catch(() => false)) {
+        await walkFiles(pendingRoot, pendingRoot, "", opts, new Set(), file => byPath.set(file.path, file));
+    }
 
-            // stat follows symlinks/junctions, so linked folders are scanned as regular folders
-            const st = await stat(absPath).catch((): null => null);
-            if (!st) {
-                continue;
-            }
-
-            if (st.isDirectory()) {
-                if (isInScope(`${manifestPath}/`, opts.extraExcludes)) {
-                    await walk(absPath, manifestPath);
-                }
-                continue;
-            }
-
-            if (!st.isFile() || !isInScope(manifestPath, opts.extraExcludes)) {
-                continue;
-            }
-
-            let sha256 = opts.cache?.get(absPath, st.size, st.mtimeMs);
-            if (!sha256) {
-                sha256 = await hashFile(absPath, "sha256");
-                opts.cache?.set(absPath, st.size, st.mtimeMs, sha256);
-            }
-
-            result.push({ path: manifestPath, absPath, size: st.size, mtimeMs: st.mtimeMs, sha256 });
-        }
-    };
-
-    await walk(root, "");
     // Plain code-unit order (not localeCompare) so manifests sort identically on every OS
-    return result.sort((a, b) => {
+    return [...byPath.values()].sort((a, b) => {
         if (a.path === b.path) { return 0; }
         return a.path < b.path ? -1 : 1;
     });

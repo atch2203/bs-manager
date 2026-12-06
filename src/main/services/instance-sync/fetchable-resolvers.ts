@@ -59,6 +59,7 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps): Fetc
                     versionId: version.id,
                     name: modName || "",
                     version: version.modVersion,
+                    paths: [...pathsToAdd].sort(),
                 });
                 pathsToAdd.forEach(filePath => claimedPaths.add(filePath));
             }

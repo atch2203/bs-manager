@@ -19,6 +19,8 @@ export interface ManifestMod {
     versionId: number;
     name: string;
     version: string;
+    /** Manifest paths of the mod's files (from BeatMods contentHashes) */
+    paths: string[];
 }
 
 export interface ManifestMap {

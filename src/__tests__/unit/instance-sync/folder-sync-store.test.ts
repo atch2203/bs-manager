@@ -122,4 +122,23 @@ describe("FolderSyncStore", () => {
 
         expect(copies.map(c => path.basename(c)).sort()).toEqual(["instances (1).json", "manifest (conflicted copy).json", "manifest-DESKTOP-ABC.json"]);
     });
+
+    it("archives conflict copies so they stop reporting a conflict (I7)", async () => {
+        await store.writeManifest(manifest("id-1"));
+        await writeFile(path.join(root, "id-1", "manifest (conflicted copy).json"), "{}");
+        await writeFile(path.join(root, "instances (1).json"), "{}");
+
+        await store.archiveConflictCopies("id-1");
+
+        expect(await store.findConflictCopies("id-1")).toEqual([]);
+        const archived = await readdir(path.join(root, "id-1", "history", "conflict-copies"));
+        expect(archived).toHaveLength(1);
+    });
+
+    it("treats a half-written manifest as not yet synced (I6)", async () => {
+        await mkdir(path.join(root, "id-1"), { recursive: true });
+        await writeFile(path.join(root, "id-1", "manifest.json"), "{\"schemaVersion\": 1, \"inst");
+
+        await expect(store.readManifest("id-1")).rejects.toMatchObject({ code: "sync-remote-still-syncing" });
+    });
 });

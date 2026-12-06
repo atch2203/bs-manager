@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
 import { lastValueFrom } from "rxjs";
@@ -9,6 +9,8 @@ import { FolderSyncStore } from "main/services/instance-sync/folder-sync-store";
 import { SyncStateRepository } from "main/services/instance-sync/sync-state.repository";
 import { BSVersion, BSVersionMetadata } from "shared/bs-version.interface";
 import { BsStore } from "shared/models/bs-store.enum";
+import { CustomError } from "shared/models/exceptions/custom-error.class";
+import { PullBackup, PullPorts } from "main/services/instance-sync/pull-executor";
 
 jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
@@ -20,6 +22,7 @@ describe("InstanceSyncService", () => {
     let installed: BSVersion[];
     let deps: InstanceSyncDeps;
     let service: InstanceSyncService;
+    let ports: jest.Mocked<PullPorts>;
 
     const folderOf = (v: BSVersion) => path.join(versionsDir, v.name ?? v.BSVersion);
     const put = async (v: BSVersion, rel: string, content: string) => {
@@ -54,6 +57,7 @@ describe("InstanceSyncService", () => {
                 getInstalledVersions: async () => installed,
                 cloneVersion: jest.fn(async (v: BSVersion, name: string) => {
                     const clone = { ...v, name, steam: false, oculus: false };
+                    if (await pathExists(folderOf(clone))) { throw new CustomError("exists", "VersionAlreadExist"); }
                     await mkdir(folderOf(clone), { recursive: true });
                     installed.push(clone);
                     return clone;
@@ -66,15 +70,17 @@ describe("InstanceSyncService", () => {
                 matchMaps: async () => ({ maps: [], claimedPaths: new Set() }),
                 matchModels: async () => ({ models: [], claimedPaths: new Set() }),
             }),
-            createPorts: () => ({
-                installMods: jest.fn().mockResolvedValue(undefined),
-                uninstallMods: jest.fn().mockResolvedValue(undefined),
-                runIpa: jest.fn().mockResolvedValue(undefined),
-                downloadMap: jest.fn().mockResolvedValue(true),
-                downloadModel: jest.fn().mockResolvedValue(true),
-            }),
+            createPorts: () => ports,
             versionsDirectory: () => versionsDir,
             hashCachePath: id => path.join(base, "cache", `${id}.json`),
+        };
+        ports = {
+            ensureReachable: jest.fn().mockResolvedValue(undefined),
+            installMods: jest.fn().mockResolvedValue([]),
+            uninstallMods: jest.fn().mockResolvedValue(undefined),
+            runIpa: jest.fn().mockResolvedValue(undefined),
+            downloadMap: jest.fn(async map => `Beat Saber_Data/CustomLevels/${map.folder}`),
+            downloadModel: jest.fn().mockResolvedValue(true),
         };
         service = new InstanceSyncService(deps);
     });
@@ -189,5 +195,124 @@ describe("InstanceSyncService", () => {
         expect(metadata.get(folderOf(v1408)).syncInstanceId).toBeUndefined();
         expect(result.data.version.name).toBe("T");
         expect(await pathExists(path.join(folderOf(v1408), "UserData/cfg.json"))).toBe(true);
+    });
+
+    describe("review fixes", () => {
+        const sha = (c: string) => crypto.createHash("sha256").update(c).digest("hex");
+        const store = () => new FolderSyncStore(syncRoot);
+
+        it("does not mark synced when items are missing upstream (C1)", async () => {
+            const { data: first } = await create(v1408, "T");
+            await store().writeManifest({ ...first, revision: "r2", parentRevision: first.revision, maps: [{ hash: "gone", folder: "G" }] });
+            ports.downloadMap.mockResolvedValue(null);
+
+            const { data } = await lastValueFrom(service.pull(v1408));
+
+            expect(data.missingUpstream).toEqual([{ kind: "map", id: "gone" }]);
+            expect(await service.getStatus(v1408)).toBe("remote-changed");
+        });
+
+        it("refuses to pull into a version whose content folders are links (C2)", async () => {
+            const { data: first } = await create(v1408, "T");
+            const shared = await mkdtemp(path.join(base, "shared-"));
+            await writeFile(path.join(shared, "keep.txt"), "shared");
+            await mkdir(path.join(folderOf(v1408), "Beat Saber_Data"), { recursive: true });
+            await symlink(shared, path.join(folderOf(v1408), "Beat Saber_Data", "CustomLevels"), "junction");
+            await store().writeManifest({ ...first, revision: "r2", parentRevision: first.revision });
+
+            await expect(lastValueFrom(service.pull(v1408))).rejects.toMatchObject({ code: "sync-linked-content" });
+            expect(await readFile(path.join(shared, "keep.txt"), "utf-8")).toBe("shared");
+        });
+
+        it("replaces links a clone inherited before pulling into it (C2)", async () => {
+            const { data: manifest } = await create(v1408, "T");
+            await deps.versions.setVersionSyncInstanceId(v1408, null);
+            const shared = await mkdtemp(path.join(base, "shared-"));
+            await mkdir(path.join(shared, "keep"), { recursive: true });
+            await writeFile(path.join(shared, "keep", "info.dat"), "shared map");
+            (deps.versions.cloneVersion as jest.Mock).mockImplementationOnce(async (v: BSVersion, name: string) => {
+                const clone = { ...v, name };
+                await mkdir(path.join(folderOf(clone), "Beat Saber_Data"), { recursive: true });
+                await symlink(shared, path.join(folderOf(clone), "Beat Saber_Data", "CustomLevels"), "junction");
+                installed.push(clone);
+                return clone;
+            });
+
+            const { data: created } = await lastValueFrom(service.pullNewInstance({ storeTarget: syncRoot, instanceId: manifest.instanceId }));
+
+            expect((await lstat(path.join(folderOf(created), "Beat Saber_Data", "CustomLevels"))).isSymbolicLink()).toBe(false);
+            expect(await readFile(path.join(shared, "keep", "info.dat"), "utf-8")).toBe("shared map");
+        });
+
+        it("keeps the old link and clones nothing when a version switch cannot start (I4)", async () => {
+            const { data: first } = await create(v1408, "T");
+            installed.push({ BSVersion: "1.41.0" });
+            await store().writeManifest({ ...first, revision: "r2", parentRevision: first.revision, game: { version: "1.41.0", store: "steam" }, files: { "UserData/new.json": { sha256: sha("x"), size: 1 } } });
+
+            await expect(lastValueFrom(service.pull(v1408))).rejects.toMatchObject({ code: "sync-remote-still-syncing" });
+            expect(metadata.get(folderOf(v1408)).syncInstanceId).toBe(first.instanceId);
+            expect(deps.versions.cloneVersion).not.toHaveBeenCalled();
+        });
+
+        it("picks a unique folder name when switching versions (I4)", async () => {
+            const { data: first } = await create(v1408, "T");
+            const v1410: BSVersion = { BSVersion: "1.41.0" };
+            installed.push(v1410);
+            await mkdir(folderOf(v1410), { recursive: true });
+            await mkdir(folderOf({ BSVersion: "1.41.0", name: "T" }), { recursive: true });
+            await store().writeManifest({ ...first, revision: "r2", parentRevision: first.revision, game: { version: "1.41.0", store: "steam" } });
+
+            const { data } = await lastValueFrom(service.pull(v1408));
+
+            expect(data.version.name).toBe("T (2)");
+            expect(metadata.get(folderOf(data.version)).syncInstanceId).toBe(first.instanceId);
+        });
+
+        it("undoes an interrupted pull before the next operation (I5)", async () => {
+            const { data: first } = await create(v1408, "T");
+            const backup = new PullBackup(folderOf(v1408), path.join(versionsDir, ".sync-backups", first.instanceId, "pull-crashed"));
+            await backup.track("UserData/cfg.json");
+            await put(v1408, "UserData/cfg.json", "half written");
+
+            expect(await service.getStatus(v1408)).toBe("in-sync");
+            expect(await readFile(path.join(folderOf(v1408), "UserData/cfg.json"), "utf-8")).toBe("v1");
+        });
+
+        it("reports remote-syncing and refuses to push while remote files are incomplete (I6)", async () => {
+            const { data: first } = await create(v1408, "T");
+            await rm(path.join(syncRoot, first.instanceId, "files", "UserData", "cfg.json"));
+            await put(v1408, "UserData/cfg.json", "local edit");
+
+            expect(await service.getStatus(v1408)).toBe("remote-syncing");
+            await expect(lastValueFrom(service.push(v1408))).rejects.toMatchObject({ code: "sync-remote-still-syncing" });
+        });
+
+        it("clears sync-client conflict copies once the conflict is resolved (I7)", async () => {
+            const { data: first } = await create(v1408, "T");
+            await writeFile(path.join(syncRoot, first.instanceId, "manifest (conflicted copy).json"), "{}");
+            expect(await service.getStatus(v1408)).toBe("conflict");
+
+            await lastValueFrom(service.resolveConflict(v1408, "local"));
+
+            expect(await service.getStatus(v1408)).toBe("in-sync");
+        });
+
+        it("refuses to use one instance link from two folders (I8)", async () => {
+            const { data: first } = await create(v1408, "T");
+            const copy: BSVersion = { BSVersion: "1.40.8", name: "Copy" };
+            installed.push(copy);
+            await mkdir(folderOf(copy), { recursive: true });
+            await deps.versions.setVersionSyncInstanceId(copy, first.instanceId);
+
+            await expect(service.getStatus(copy)).rejects.toMatchObject({ code: "sync-duplicate-link" });
+        });
+
+        it("refuses to pull over local changes without confirmation (I11)", async () => {
+            await create(v1408, "T");
+            await put(v1408, "UserData/cfg.json", "local edit");
+
+            await expect(lastValueFrom(service.pull(v1408))).rejects.toMatchObject({ code: "sync-local-changes" });
+            expect(await readFile(path.join(folderOf(v1408), "UserData/cfg.json"), "utf-8")).toBe("local edit");
+        });
     });
 });

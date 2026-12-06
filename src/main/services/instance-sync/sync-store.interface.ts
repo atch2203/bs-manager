@@ -8,6 +8,7 @@ export interface SyncStore {
     readIndex(): Promise<InstanceIndex>;
     writeIndexEntry(entry: InstanceIndexEntry): Promise<void>;
 
+    /** null when absent; rejects with RemoteStillSyncingError when present but unreadable (partially synced). */
     readManifest(instanceId: string): Promise<SyncManifest | null>;
     /** Must be atomic: readers never see a partially written manifest. */
     writeManifest(manifest: SyncManifest): Promise<void>;
@@ -26,4 +27,6 @@ export interface SyncStore {
     ensureReadme(instanceId: string): Promise<void>;
     /** Conflict copies created by third-party sync clients, as absolute paths or ids. */
     findConflictCopies(instanceId?: string): Promise<string[]>;
+    /** Move conflict copies into history/conflict-copies/<timestamp>/ once the user resolved the conflict. */
+    archiveConflictCopies(instanceId: string): Promise<void>;
 }

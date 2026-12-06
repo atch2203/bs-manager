@@ -59,4 +59,24 @@ describe("renderer InstanceSyncService", () => {
 
         expect(sendV2).toHaveBeenCalledWith("sync-resolve-conflict", { version, keep: "remote" });
     });
+
+    it("asks which side to keep when a pull would discard local changes (I11)", async () => {
+        const sendV2 = jest.fn(() => throwError(() => new CustomError("local", "sync-local-changes")));
+        const { service, modals } = createService(sendV2);
+
+        await service.pull(version);
+
+        expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: version }));
+    });
+
+    it.each(["sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest"])(
+        "shows a specific message for %s", async code => {
+            const sendV2 = jest.fn(() => throwError(() => new CustomError("x", code)));
+            const { service, notifications } = createService(sendV2);
+
+            await service.push(version);
+
+            const shown = [...notifications.notifyWarning.mock.calls, ...notifications.notifyError.mock.calls].map(c => c[0].title);
+            expect(shown).toEqual([`notifications.instance-sync.${code}.title`]);
+        });
 });

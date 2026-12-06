@@ -20,7 +20,7 @@ describe("classifyInstance", () => {
         const resolvers: FetchableResolvers = {
             ...noneClaimed,
             matchMods: async () => ({
-                mods: [{ modId: 1, versionId: 2, name: "SongCore", version: "3.0.0" }],
+                mods: [{ modId: 1, versionId: 2, name: "SongCore", version: "3.0.0", paths: [] }],
                 claimedPaths: new Set(["Plugins/SongCore.dll"]),
             }),
         };

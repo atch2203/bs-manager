@@ -1,6 +1,5 @@
 import path from "path";
 import { app } from "electron";
-import { lastValueFrom } from "rxjs";
 import { BSVersion } from "shared/bs-version.interface";
 import { BSLocalVersionService } from "../bs-local-version.service";
 import { ConfigurationService } from "../configuration.service";
@@ -14,7 +13,13 @@ import { createFetchableResolvers } from "./fetchable-resolvers";
 import { FolderSyncStore } from "./folder-sync-store";
 import { InstanceSyncDeps, InstanceSyncService } from "./instance-sync.service";
 import { PullPorts } from "./pull-executor";
+import { createPullPorts } from "./pull-ports";
+import { RequestService } from "../request.service";
+import { BeatModsApiService } from "../mods/beat-mods-api.service";
 import { SyncStateRepository } from "./sync-state.repository";
+
+const BEATSAVER_PROBE_URL = "https://api.beatsaver.com/maps/latest?pageSize=1";
+const MODELSABER_PROBE_URL = "https://modelsaber.com/api/v2/get.php?start=0&end=1";
 
 /** Real BS Manager services behind the InstanceSyncService ports. */
 function createDefaultDeps(): InstanceSyncDeps {
@@ -25,35 +30,26 @@ function createDefaultDeps(): InstanceSyncDeps {
     const beatSaver = BeatSaverService.getInstance();
     const modelSaber = ModelSaberService.getInstance();
 
-    const createPorts = (version: BSVersion): PullPorts => ({
-        installMods: async wanted => {
-            const available = await mods.getAvailableMods(version);
-            const full = available.filter(m => wanted.some(w => w.versionId === m.version.id));
-            if (full.length) {
-                await lastValueFrom(mods.installMods(full, version));
-            }
+    const request = RequestService.getInstance();
+    const beatModsApi = BeatModsApiService.getInstance();
+
+    const createPorts = async (version: BSVersion): Promise<PullPorts> => createPullPorts(version, {
+        root: await versions.getVersionPath(version),
+        probes: {
+            beatMods: () => beatModsApi.isUp(),
+            beatSaver: async () => { await request.getJSON(BEATSAVER_PROBE_URL); },
+            modelSaber: async () => { await request.getJSON(MODELSABER_PROBE_URL); },
         },
-        uninstallMods: async modIds => {
-            const available = await mods.getAvailableMods(version);
-            const full = available.filter(m => modIds.includes(m.mod.id));
-            if (full.length) {
-                await lastValueFrom(mods.uninstallMods(full, version));
-            }
+        mods: {
+            getAvailableMods: v => mods.getAvailableMods(v),
+            getInstalledMods: v => mods.getInstalledMods(v),
+            installMods: (m, v) => mods.installMods(m, v),
+            uninstallMods: (m, v) => mods.uninstallMods(m, v),
         },
-        // BSIPA runs IPA when installed and re-patches on game launch
-        runIpa: async () => {},
-        downloadMap: async map => {
-            const [detail] = await beatSaver.getMapDetailsFromHashs([map.hash]);
-            if (!detail) { return false; }
-            await maps.downloadMap(detail, version);
-            return true;
-        },
-        downloadModel: async model => {
-            const msModel = await modelSaber.getModelByHash(model.hash);
-            if (!msModel) { return false; }
-            await lastValueFrom(models.downloadModel(msModel, version));
-            return true;
-        },
+        beatSaver,
+        maps,
+        modelSaber,
+        models: { downloadModel: (m, v) => models.downloadModel(m, v) },
     });
 
     return {

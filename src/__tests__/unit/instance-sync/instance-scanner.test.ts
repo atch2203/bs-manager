@@ -92,4 +92,24 @@ describe("scanInstance", () => {
 
         expect(files.map(f => f.path).sort()).toEqual(["UserData/A.json", "UserData/a.json"]);
     });
+
+    it("maps pending mod files in IPA/Pending to their final path (I2)", async () => {
+        await put(root, "IPA/Pending/Plugins/New.dll", "pending");
+        await put(root, "Plugins/Old.dll", "old");
+
+        const files = await scanInstance(root, {});
+
+        expect(files.map(f => f.path)).toEqual(["Plugins/New.dll", "Plugins/Old.dll"]);
+        expect(files[0].absPath).toBe(path.join(root, "IPA", "Pending", "Plugins", "New.dll"));
+    });
+
+    it("prefers the pending copy over the installed one (I2)", async () => {
+        await put(root, "Plugins/Mod.dll", "installed v1");
+        await put(root, "IPA/Pending/Plugins/Mod.dll", "pending v2");
+
+        const files = await scanInstance(root, {});
+
+        expect(files.map(f => f.path)).toEqual(["Plugins/Mod.dll"]);
+        expect(files[0].sha256).toBe(sha256("pending v2"));
+    });
 });
