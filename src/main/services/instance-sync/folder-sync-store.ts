@@ -1,0 +1,132 @@
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
+import path from "path";
+import { hashFile } from "main/helpers/fs.helpers";
+import { InstanceIndex, InstanceIndexEntry, ManifestFileEntry, SyncManifest } from "./sync-manifest.model";
+import { SyncStore } from "./sync-store.interface";
+
+const MANIFEST_FILE = "manifest.json";
+const INDEX_FILE = "instances.json";
+const README_FILE = "README.txt";
+
+export const SYNC_README = `This folder is a Beat Saber instance synced by BS Manager.
+
+files/      Files that cannot be re-downloaded (mod configs, replays, playlists,
+            discontinued or edited mods, maps and models not on BeatSaver/ModelSaber).
+            They are stored at their real paths inside the game folder, so you can
+            copy them back by hand without BS Manager.
+history/    Previous versions of files that were overwritten or removed, grouped by
+            revision. Each revision folder also holds that revision's manifest.json.
+manifest.json  Full description of the instance: game version, BeatMods mods,
+            BeatSaver maps and ModelSaber models (re-downloaded on pull), and the
+            files above with their sha256 hashes.
+`;
+
+/** Matches sync-client conflict copies, e.g. "manifest (conflicted copy).json", "manifest-DESKTOP-ABC.json". */
+function isConflictCopy(fileName: string, base: "manifest" | "instances"): boolean {
+    return fileName.startsWith(base) && fileName.endsWith(".json") && fileName !== `${base}.json`;
+}
+
+async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
+    await mkdir(path.dirname(filePath), { recursive: true });
+    const tmp = path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp`);
+    await writeFile(tmp, JSON.stringify(data, null, 2));
+    await rename(tmp, filePath);
+}
+
+async function readJson<T>(filePath: string): Promise<T | null> {
+    try {
+        return JSON.parse(await readFile(filePath, "utf-8"));
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+            return null;
+        }
+        throw e;
+    }
+}
+
+export class FolderSyncStore implements SyncStore {
+    constructor(private readonly rootPath: string) {}
+
+    private instanceDir(instanceId: string): string {
+        return path.join(this.rootPath, instanceId);
+    }
+
+    private filePath(instanceId: string, manifestPath: string): string {
+        return path.join(this.instanceDir(instanceId), "files", ...manifestPath.split("/"));
+    }
+
+    public async readIndex(): Promise<InstanceIndex> {
+        return (await readJson<InstanceIndex>(path.join(this.rootPath, INDEX_FILE))) ?? {};
+    }
+
+    public async writeIndexEntry(entry: InstanceIndexEntry): Promise<void> {
+        const index = await this.readIndex();
+        index[entry.instanceId] = entry;
+        await writeJsonAtomic(path.join(this.rootPath, INDEX_FILE), index);
+    }
+
+    public readManifest(instanceId: string): Promise<SyncManifest | null> {
+        return readJson<SyncManifest>(path.join(this.instanceDir(instanceId), MANIFEST_FILE));
+    }
+
+    public writeManifest(manifest: SyncManifest): Promise<void> {
+        return writeJsonAtomic(path.join(this.instanceDir(manifest.instanceId), MANIFEST_FILE), manifest);
+    }
+
+    public async readFileTo(instanceId: string, manifestPath: string, destAbsPath: string): Promise<void> {
+        await mkdir(path.dirname(destAbsPath), { recursive: true });
+        await copyFile(this.filePath(instanceId, manifestPath), destAbsPath);
+    }
+
+    public async writeFile(instanceId: string, manifestPath: string, sourceAbsPath: string): Promise<void> {
+        const dest = this.filePath(instanceId, manifestPath);
+        await mkdir(path.dirname(dest), { recursive: true });
+        await copyFile(sourceAbsPath, dest);
+    }
+
+    public async hasFile(instanceId: string, manifestPath: string, expected: ManifestFileEntry): Promise<boolean> {
+        const p = this.filePath(instanceId, manifestPath);
+        const st = await stat(p).catch((): null => null);
+        if (!st?.isFile() || st.size !== expected.size) {
+            return false;
+        }
+        return (await hashFile(p, "sha256")) === expected.sha256;
+    }
+
+    public async removeFile(instanceId: string, manifestPath: string): Promise<void> {
+        await rm(this.filePath(instanceId, manifestPath), { force: true });
+    }
+
+    public async archiveToHistory(instanceId: string, revision: string, paths: string[], manifest: SyncManifest): Promise<void> {
+        const historyDir = path.join(this.instanceDir(instanceId), "history", revision);
+        for (const manifestPath of paths) {
+            const from = this.filePath(instanceId, manifestPath);
+            const to = path.join(historyDir, ...manifestPath.split("/"));
+            await mkdir(path.dirname(to), { recursive: true });
+            await rename(from, to).catch(e => {
+                if ((e as NodeJS.ErrnoException).code !== "ENOENT") { throw e; }
+            });
+        }
+        await writeJsonAtomic(path.join(historyDir, MANIFEST_FILE), manifest);
+    }
+
+    public async ensureReadme(instanceId: string): Promise<void> {
+        const readme = path.join(this.instanceDir(instanceId), README_FILE);
+        if (await stat(readme).catch((): null => null)) {
+            return;
+        }
+        await mkdir(path.dirname(readme), { recursive: true });
+        await writeFile(readme, SYNC_README);
+    }
+
+    public async findConflictCopies(instanceId?: string): Promise<string[]> {
+        const list = async (dir: string, base: "manifest" | "instances") =>
+            (await readdir(dir).catch((): string[] => [])).filter(f => isConflictCopy(f, base)).map(f => path.join(dir, f));
+
+        const copies = await list(this.rootPath, "instances");
+        if (instanceId) {
+            copies.push(...(await list(this.instanceDir(instanceId), "manifest")));
+        }
+        return copies;
+    }
+}
