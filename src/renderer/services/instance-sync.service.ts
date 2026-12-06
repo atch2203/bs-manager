@@ -44,6 +44,10 @@ export class InstanceSyncService {
         this.progressBar = ProgressBarService.getInstance();
     }
 
+    private notifyDeclinedShared(): void {
+        this.notifications.notifyInfo({ title: `${NOTIF}.shared-declined.title`, desc: `${NOTIF}.shared-declined.msg` });
+    }
+
     /** Name the mods, maps and models upstream no longer serves. */
     private warnMissing(missing: { id: string; label?: string }[]): void {
         logRenderError("Sync: items no longer available upstream", missing);
@@ -56,7 +60,7 @@ export class InstanceSyncService {
     }
 
     /** Cancelled by the user at the shared-folders question: not an error. */
-    private static readonly DECLINED = Symbol("declined");
+    private static readonly DECLINED: unique symbol = Symbol("declined");
 
     /**
      * Run `op` without touching shared folders; if the version uses some, ask once and retry with permission.
@@ -69,7 +73,7 @@ export class InstanceSyncService {
             if ((e as CustomError)?.code !== "sync-linked-content") {
                 throw e;
             }
-            const data = (e as CustomError).data as { folders?: string[]; sharedWith?: string[] } | undefined;
+            const data = (e as CustomError).data as { folders?: string[]; sharedWith?: { label: string; synced: boolean }[] } | undefined;
             const res = await this.modals.openModal(SharedFoldersModal, { data: { version, folders: data?.folders ?? [], sharedWith: data?.sharedWith ?? [] } });
             if (res.exitCode !== ModalExitCode.COMPLETED) {
                 throw InstanceSyncService.DECLINED;
@@ -148,7 +152,11 @@ export class InstanceSyncService {
             return { outcome: "resolved", version: moved ?? version };
         } catch (e) {
             if (e === InstanceSyncService.DECLINED) {
-                return { outcome: "cancel", version };
+                if (!allowLaunch) {
+                    return { outcome: "cancel", version };
+                }
+                this.notifyDeclinedShared();
+                return { outcome: "launch", version };
             }
             logRenderError("Resolving sync conflict failed", e);
             this.notifications.notifyError({ title: `${NOTIF}.error.title`, desc: `${NOTIF}.error.msg` });
@@ -196,7 +204,12 @@ export class InstanceSyncService {
                         return go();
                     }
                 }
-                return go((await this.pull(version)) ?? version);
+                const pulled = await this.pullOrDecline(version);
+                if (pulled === InstanceSyncService.DECLINED) {
+                    this.notifyDeclinedShared();
+                    return go();
+                }
+                return go(pulled ?? version);
             }
             case "conflict": {
                 const { outcome, version: resolved } = await this.conflictFlow(version, true);
@@ -380,6 +393,12 @@ export class InstanceSyncService {
     }
 
     public async pull(version: BSVersion): Promise<BSVersion | null> {
+        const result = await this.pullOrDecline(version);
+        return result === InstanceSyncService.DECLINED ? null : result;
+    }
+
+    /** Like pull, but tells a declined shared-folders question apart from a failure. */
+    private async pullOrDecline(version: BSVersion): Promise<BSVersion | null | typeof InstanceSyncService.DECLINED> {
         try {
             const outcome = await this.withSharedConsent(version, allowShared => this.run(
                 this.ipc.sendV2("sync-pull", allowShared ? { version, allowShared } : { version }),
@@ -392,7 +411,7 @@ export class InstanceSyncService {
             return outcome?.version ?? version;
         } catch (e) {
             if (e === InstanceSyncService.DECLINED) {
-                return null;
+                return InstanceSyncService.DECLINED;
             }
             await this.handleError(version, e);
             return null;

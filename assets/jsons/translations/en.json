@@ -417,7 +417,11 @@
                     "title": "Invalid excluded path",
                     "msg": "Excluded paths must be relative to the game folder (no \"..\" or absolute paths)."
                 },
-                "sync-store-unavailable": {
+                "shared-declined": {
+                "title": "Not synced",
+                "msg": "Shared folders were left unchanged; launching without pulling."
+            },
+            "sync-store-unavailable": {
                     "title": "Sync folder not found",
                     "msg": "The sync folder (or this instance in it) is missing. Plug in the drive or start your sync client, or change the folder in Sync settings."
                 },
@@ -878,7 +882,8 @@
                     "title": "Shared folders",
                     "description": "{version} uses shared folders. Syncing will add, change and delete files in them:",
                     "shared-with": "These versions use the same folders and will change too: {versions}",
-                    "backup-note": "Everything that is replaced or deleted is kept in .sync-backups first.",
+                    "backup-note": "Everything that gets replaced or deleted is kept afterwards in the versions folder under .sync-backups.",
+                    "synced-warning": "{versions} are synced too: their next sync will see these changes as their own and may push them.",
                     "confirm": "Sync shared folders"
                 },
                 "import-zip": {

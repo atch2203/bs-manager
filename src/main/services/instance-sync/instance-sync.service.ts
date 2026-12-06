@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { Dirent } from "fs";
 import path from "path";
 import { lstat, mkdir, readdir, realpath, rm, unlink } from "fs/promises";
 import { copy } from "fs-extra";
@@ -109,14 +110,29 @@ function forward<T>(inner: Observable<Progression<T>>, outer: Subscriber<Progres
     });
 }
 
-/** Content roots (e.g. CustomLevels shared via VersionFolderLinkerService) that are symlinks/junctions. */
+/**
+ * Folders inside content roots that are symlinks/junctions, at any depth (e.g. CustomLevels, or a single
+ * UserData/<mod> folder shared via VersionFolderLinkerService). Manifest paths with a trailing "/".
+ */
 async function linkedContentRoots(root: string): Promise<string[]> {
     const linked: string[] = [];
-    for (const contentRoot of CONTENT_ROOTS) {
-        const abs = path.join(root, ...contentRoot.split("/").filter(Boolean));
-        if ((await lstat(abs).catch((): null => null))?.isSymbolicLink()) {
-            linked.push(contentRoot);
+    const walk = async (rel: string): Promise<void> => {
+        const abs = path.join(root, ...rel.split("/").filter(Boolean));
+        const st = await lstat(abs).catch((): null => null);
+        if (!st) { return; }
+        if (st.isSymbolicLink()) {
+            linked.push(`${rel}/`);
+            return;
         }
+        if (!st.isDirectory()) { return; }
+        for (const entry of await readdir(abs, { withFileTypes: true }).catch((): Dirent[] => [])) {
+            if (entry.isDirectory() || entry.isSymbolicLink()) {
+                await walk(`${rel}/${entry.name}`);
+            }
+        }
+    };
+    for (const contentRoot of CONTENT_ROOTS) {
+        await walk(contentRoot.replace(/\/$/, ""));
     }
     return linked;
 }
@@ -175,7 +191,7 @@ export class InstanceSyncService {
         if (allowShared) {
             return true;
         }
-        const sharedWith: string[] = [];
+        const sharedWith: { label: string; synced: boolean }[] = [];
         const targets = await Promise.all(linked.map(f => realpath(path.join(root, ...f.split("/").filter(Boolean))).catch((): string => null)));
         for (const other of await this.deps.versions.getInstalledVersions()) {
             const otherRoot = await this.deps.versions.getVersionPath(other).catch((): string => null);
@@ -183,7 +199,11 @@ export class InstanceSyncService {
             for (const [i, f] of linked.entries()) {
                 const otherTarget = await realpath(path.join(otherRoot, ...f.split("/").filter(Boolean))).catch((): string => null);
                 if (otherTarget && otherTarget === targets[i]) {
-                    sharedWith.push(other.name ?? other.BSVersion);
+                    const otherId = (await this.deps.versions.getAllVersionMetadata(other).catch((): null => null))?.syncInstanceId;
+                    sharedWith.push({
+                        label: other.name ? `${other.name} (${other.BSVersion})` : other.BSVersion,
+                        synced: !!(otherId && this.deps.state.get(otherId)),
+                    });
                     break;
                 }
             }
@@ -312,6 +332,9 @@ export class InstanceSyncService {
             backupDir: path.join(this.backupRoot(link.instanceId), `pull-${stamp}`),
             keepBackupDir: shared ? this.sharedBackupDir(link.instanceId) : undefined,
         }), outer);
+        if (shared) {
+            await this.pruneLocalBackups(link.instanceId);
+        }
 
         // Items upstream no longer serves are remembered, and kept in the manifest by later pushes
         this.markSynced(link.state, remote.revision, await this.scan(link.root, link.state), result.missingUpstream);
@@ -449,7 +472,6 @@ export class InstanceSyncService {
         const { force = false, allowShared = false } = opts;
         return asProgress(async subscriber => {
             const link = await this.linked(version);
-            await this.checkLinkedContent(link.root, allowShared);
             if (!force) {
                 const status = await this.statusOf(link);
                 if (status === "remote-syncing") {
@@ -621,7 +643,7 @@ export class InstanceSyncService {
         const scanState = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
         const local = await classifyInstance(await this.scan(root, scanState), this.deps.createResolvers(version, root));
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-        return forward(runPull({
+        const result = await forward(runPull({
             store,
             root,
             remote,
@@ -630,6 +652,10 @@ export class InstanceSyncService {
             backupDir: path.join(this.backupRoot(remote.instanceId), `pull-${stamp}`),
             keepBackupDir: shared ? this.sharedBackupDir(remote.instanceId) : undefined,
         }), outer);
+        if (shared) {
+            await this.pruneLocalBackups(remote.instanceId);
+        }
+        return result;
     }
 
     public exportZip(version: BSVersion, outPath: string): Observable<Progression<string>> {
@@ -737,6 +763,10 @@ export class InstanceSyncService {
     public resolveConflict(version: BSVersion, keep: "local" | "remote", opts: { allowShared?: boolean } = {}): Observable<Progression<unknown>> {
         return asProgress(async subscriber => {
             const link = await this.linked(version);
+            if (keep === "remote") {
+                // Ask about shared folders before backing anything up, so declining changes nothing
+                await this.checkLinkedContent(link.root, opts.allowShared);
+            }
             let result: unknown;
             if (keep === "local") {
                 result = await forward(this.push(version, true), subscriber);

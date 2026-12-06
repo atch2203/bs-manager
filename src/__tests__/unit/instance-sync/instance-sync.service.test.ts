@@ -241,7 +241,7 @@ describe("InstanceSyncService", () => {
             await symlink(shared, path.join(folderOf(v1408), "Beat Saber_Data", "CustomLevels"), "junction");
             await store().writeManifest({ ...first, revision: "r2", parentRevision: first.revision });
 
-            await expect(lastValueFrom(service.pull(v1408))).rejects.toMatchObject({ code: "sync-linked-content" });
+            await expect(lastValueFrom(service.pull(v1408, { force: true }))).rejects.toMatchObject({ code: "sync-linked-content" });
             expect(await readFile(path.join(shared, "keep.txt"), "utf-8")).toBe("shared");
         });
 
@@ -792,9 +792,9 @@ describe("InstanceSyncService", () => {
             installed.push(other);
             await shareCustomLevels(other);
 
-            await expect(lastValueFrom(service.pull(v1408))).rejects.toMatchObject({
+            await expect(lastValueFrom(service.pull(v1408, { force: true }))).rejects.toMatchObject({
                 code: "sync-linked-content",
-                data: { folders: ["Beat Saber_Data/CustomLevels/"], sharedWith: ["Old"] },
+                data: { folders: ["Beat Saber_Data/CustomLevels/"], sharedWith: [{ label: "Old (1.39.1)", synced: false }] },
             });
         });
 
@@ -840,6 +840,99 @@ describe("InstanceSyncService", () => {
             await lastValueFrom(service.importZip({ zipPath: zip, mode: "update", allowShared: true }));
 
             expect(await pathExists(path.join(shared, "OldMap", "info.dat"))).toBe(false);
+        });
+    });
+
+    describe("shared folders review fixes", () => {
+        let shared: string;
+        beforeEach(async () => {
+            shared = await mkdtemp(path.join(base, "shared-"));
+            await mkdir(path.join(shared, "OldMap"), { recursive: true });
+            await writeFile(path.join(shared, "OldMap", "info.dat"), "old map");
+        });
+        const link = async (v: BSVersion, rel: string) => {
+            await mkdir(path.dirname(path.join(folderOf(v), rel)), { recursive: true });
+            await symlink(shared, path.join(folderOf(v), rel), "junction");
+        };
+
+        it("declining Keep synced leaves no backup behind (1)", async () => {
+            const { data: first } = await create(v1408, "T");
+            deps.state.save({ ...deps.state.get(first.instanceId), lastSyncedRevision: "older" });
+            await link(v1408, "Beat Saber_Data/CustomLevels");
+
+            await expect(lastValueFrom(service.resolveConflict(v1408, "remote"))).rejects.toMatchObject({ code: "sync-linked-content" });
+
+            expect(await pathExists(path.join(versionsDir, ".sync-backups", first.instanceId))).toBe(false);
+        });
+
+        it("prunes kept shared backups after normal pulls (2)", async () => {
+            await link(v1408, "Beat Saber_Data/CustomLevels");
+            const { data: first } = await create(v1408, "T");
+            const backups = path.join(versionsDir, ".sync-backups", first.instanceId);
+            for (let i = 0; i < 12; i++) {
+                await mkdir(path.join(backups, `2026-01-${String(i + 1).padStart(2, "0")}T00-00-00-000Z-shared`), { recursive: true });
+            }
+            const files: SyncManifest["files"] = { ...first.files };
+            delete files["Beat Saber_Data/CustomLevels/OldMap/info.dat"];
+            await new FolderSyncStore(syncRoot).writeManifest({ ...first, revision: "r2", parentRevision: first.revision, files });
+
+            await lastValueFrom(service.pull(v1408, { allowShared: true }));
+
+            expect((await readdir(backups)).filter(d => !d.startsWith("pull-"))).toHaveLength(10);
+        });
+
+        it("detects shared folders nested inside a content folder (4)", async () => {
+            const { data: first } = await create(v1408, "T");
+            await link(v1408, "UserData/SomeMod");
+            await new FolderSyncStore(syncRoot).writeManifest({ ...first, revision: "r2", parentRevision: first.revision });
+
+            await expect(lastValueFrom(service.pull(v1408, { force: true }))).rejects.toMatchObject({
+                code: "sync-linked-content",
+                data: { folders: ["UserData/SomeMod/"] },
+            });
+        });
+
+        it("replaces nested shared folders a clone inherited (4)", async () => {
+            const { data: manifest } = await create(v1408, "T");
+            await deps.versions.setVersionSyncInstanceId(v1408, null);
+            (deps.versions.cloneVersion as jest.Mock).mockImplementationOnce(async (v: BSVersion, name: string) => {
+                const clone = { ...v, name };
+                await link(clone, "UserData/SomeMod");
+                installed.push(clone);
+                return clone;
+            });
+
+            const { data: created } = await lastValueFrom(service.pullNewInstance({ storeTarget: syncRoot, instanceId: manifest.instanceId }));
+
+            expect((await lstat(path.join(folderOf(created), "UserData", "SomeMod"))).isSymbolicLink()).toBe(false);
+            expect(await readFile(path.join(shared, "OldMap", "info.dat"), "utf-8")).toBe("old map");
+        });
+
+        it("marks which sharing versions are synced themselves (5)", async () => {
+            await create(v1408, "T");
+            await link(v1408, "Beat Saber_Data/CustomLevels");
+            const other: BSVersion = { BSVersion: "1.40.8", name: "Challenge" };
+            installed.push(other);
+            await link(other, "Beat Saber_Data/CustomLevels");
+            await deps.versions.setVersionSyncInstanceId(other, "other-instance");
+            deps.state.save({ instanceId: "other-instance", storeKind: "folder", storeTarget: syncRoot, lastSyncedRevision: null, lastSyncedFingerprint: null, extraExcludes: [] });
+
+            await expect(lastValueFrom(service.pull(v1408, { force: true }))).rejects.toMatchObject({
+                data: { sharedWith: [{ label: "Challenge (1.40.8)", synced: true }] },
+            });
+        });
+
+        it("does not ask about shared folders when the pull goes into a new version folder (minor)", async () => {
+            await link(v1408, "Beat Saber_Data/CustomLevels");
+            const { data: first } = await create(v1408, "T");
+            const v1410: BSVersion = { BSVersion: "1.41.0" };
+            installed.push(v1410);
+            await mkdir(folderOf(v1410), { recursive: true });
+            await new FolderSyncStore(syncRoot).writeManifest({ ...first, revision: "r2", parentRevision: first.revision, game: { version: "1.41.0", store: "steam" } });
+
+            const { data } = await lastValueFrom(service.pull(v1408));
+
+            expect(data.version.BSVersion).toBe("1.41.0");
         });
     });
 });

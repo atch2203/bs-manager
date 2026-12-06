@@ -1,4 +1,5 @@
 import path from "path";
+import log from "electron-log";
 import { copy, move, outputJson, pathExists, readJson, remove } from "fs-extra";
 import { Observable } from "rxjs";
 import { Progression } from "main/helpers/fs.helpers";
@@ -139,8 +140,9 @@ export class PullBackup {
 
     /** Keep the copies as a permanent backup (no journal, so it is never "recovered"). */
     public async keep(destDir: string): Promise<void> {
-        await remove(path.join(this.backupDir, JOURNAL_FILE));
+        // Move first: if this fails the journal still lets recovery deal with the folder
         await move(this.backupDir, destDir);
+        await remove(path.join(destDir, JOURNAL_FILE));
     }
 }
 
@@ -231,7 +233,8 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
             }
 
             if (args.keepBackupDir && backup.backedUp.length) {
-                await backup.keep(args.keepBackupDir);
+                // The pull already succeeded: a failure to keep the copy must not fail it
+                await backup.keep(args.keepBackupDir).catch(e => log.warn("Could not keep shared-folder backup", e));
             } else {
                 await backup.discard();
             }

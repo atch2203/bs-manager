@@ -438,7 +438,8 @@ describe("renderer InstanceSyncService", () => {
     });
 
     describe("shared folders", () => {
-        const linkedError = () => throwError(() => new CustomError("shared", "sync-linked-content", { folders: ["Beat Saber_Data/CustomLevels/"], sharedWith: ["Old"] }));
+        const sharedWith = [{ label: "Old (1.39.1)", synced: false }];
+        const linkedError = () => throwError(() => new CustomError("shared", "sync-linked-content", { folders: ["Beat Saber_Data/CustomLevels/"], sharedWith }));
 
         it("asks before pulling into shared folders and retries with permission", async () => {
             const sendV2 = jest.fn((channel: string, args?: { allowShared?: boolean }) => {
@@ -451,7 +452,7 @@ describe("renderer InstanceSyncService", () => {
             modals.openModal.mockResolvedValue({ exitCode: 0 });
 
             expect(await service.pull(version)).toEqual(version);
-            expect(modals.openModal).toHaveBeenCalledWith("SharedFoldersModal", { data: { version, folders: ["Beat Saber_Data/CustomLevels/"], sharedWith: ["Old"] } });
+            expect(modals.openModal).toHaveBeenCalledWith("SharedFoldersModal", { data: { version, folders: ["Beat Saber_Data/CustomLevels/"], sharedWith } });
             expect(sendV2).toHaveBeenCalledWith("sync-pull", { version, allowShared: true });
         });
 
@@ -477,5 +478,32 @@ describe("renderer InstanceSyncService", () => {
 
             expect(sendV2).toHaveBeenCalledWith("sync-resolve-conflict", { version, keep: "remote", allowShared: true });
         });
+    });
+
+    it("launches without syncing, with a notice, when the shared prompt is declined before launch (3)", async () => {
+        const sendV2 = jest.fn((channel: string) => {
+            if (channel === "sync-get-launch-mode") { return of("auto"); }
+            if (channel === "sync-get-status") { return of("remote-changed"); }
+            if (channel === "sync-pull") { return throwError(() => new CustomError("shared", "sync-linked-content", { folders: ["x/"], sharedWith: [] })); }
+            return of(null);
+        });
+        const { service, modals, notifications } = createService(sendV2);
+        modals.openModal.mockResolvedValue({ exitCode: 2 });
+
+        expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+        expect(notifications.notifyInfo.mock.calls.map(c => c[0].title)).toContain("notifications.instance-sync.shared-declined.title");
+    });
+
+    it("launches without syncing when the shared prompt is declined inside Keep synced (3)", async () => {
+        const sendV2 = jest.fn((channel: string) => {
+            if (channel === "sync-get-launch-mode") { return of("ask"); }
+            if (channel === "sync-get-status") { return of("conflict"); }
+            if (channel === "sync-resolve-conflict") { return throwError(() => new CustomError("shared", "sync-linked-content", { folders: ["x/"], sharedWith: [] })); }
+            return of(null);
+        });
+        const { service, modals } = createService(sendV2);
+        modals.openModal.mockImplementation(async (modal: string) => (modal === "SyncConflictModal" ? { exitCode: 0, data: "remote" } : { exitCode: 2 }));
+
+        expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
     });
 });

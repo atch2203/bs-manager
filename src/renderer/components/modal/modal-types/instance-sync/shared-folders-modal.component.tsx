@@ -7,8 +7,8 @@ export interface SharedFoldersData {
     version: BSVersion;
     /** Content folders of this version that are links to shared folders. */
     folders: string[];
-    /** Other versions using the same shared folders. */
-    sharedWith: string[];
+    /** Other versions using the same shared folders, and whether they are synced themselves. */
+    sharedWith: { label: string; synced: boolean }[];
 }
 
 export const SharedFoldersModal: ModalComponent<void, SharedFoldersData> = ({ resolver, options: { data } }) => {
@@ -23,7 +23,10 @@ export const SharedFoldersModal: ModalComponent<void, SharedFoldersData> = ({ re
                 {data.folders.map(f => <li key={f} className="font-mono">{f}</li>)}
             </ul>
             {data.sharedWith.length > 0 && (
-                <p className="mt-2 text-sm">{t("modals.instance-sync.shared-folders.shared-with", { versions: data.sharedWith.join(", ") })}</p>
+                <p className="mt-2 text-sm">{t("modals.instance-sync.shared-folders.shared-with", { versions: data.sharedWith.map(v => v.label).join(", ") })}</p>
+            )}
+            {data.sharedWith.some(v => v.synced) && (
+                <p className="mt-2 text-sm">{t("modals.instance-sync.shared-folders.synced-warning", { versions: data.sharedWith.filter(v => v.synced).map(v => v.label).join(", ") })}</p>
             )}
             <p className="mt-2 text-sm opacity-80">{t("modals.instance-sync.shared-folders.backup-note")}</p>
             <div className="grid grid-flow-col grid-cols-2 gap-4 mt-4">
