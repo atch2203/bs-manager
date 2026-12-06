@@ -34,8 +34,9 @@ export class SyncStateRepository {
     }
 
     public remove(instanceId: string): void {
-        const { [instanceId]: _removed, ...rest } = this.all();
-        this.config.set(STATE_KEY, rest);
+        const all = this.all();
+        delete all[instanceId];
+        this.config.set(STATE_KEY, all);
     }
 
     public machineId(): string {

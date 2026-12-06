@@ -85,5 +85,9 @@ export async function scanInstance(root: string, opts: { extraExcludes?: string[
     };
 
     await walk(root, "");
-    return result.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    // Plain code-unit order (not localeCompare) so manifests sort identically on every OS
+    return result.sort((a, b) => {
+        if (a.path === b.path) { return 0; }
+        return a.path < b.path ? -1 : 1;
+    });
 }

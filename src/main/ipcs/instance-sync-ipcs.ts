@@ -1,0 +1,37 @@
+import { from } from "rxjs";
+import { IpcService } from "../services/ipc.service";
+import { getInstanceSyncService } from "../services/instance-sync/instance-sync.wiring";
+
+const ipc = IpcService.getInstance();
+
+ipc.on("sync-list-remote-instances", (args, reply) => {
+    reply(from(getInstanceSyncService().listRemoteInstances(args.storeTarget)));
+});
+
+ipc.on("sync-create-instance", (args, reply) => {
+    reply(getInstanceSyncService().createInstance(args.version, { storeTarget: args.storeTarget, name: args.name }));
+});
+
+ipc.on("sync-link-existing", (args, reply) => {
+    reply(from(getInstanceSyncService().linkExisting(args.version, { storeTarget: args.storeTarget, instanceId: args.instanceId })));
+});
+
+ipc.on("sync-pull-new-instance", (args, reply) => {
+    reply(getInstanceSyncService().pullNewInstance(args));
+});
+
+ipc.on("sync-get-status", (version, reply) => {
+    reply(from(getInstanceSyncService().getStatus(version)));
+});
+
+ipc.on("sync-push", (version, reply) => {
+    reply(getInstanceSyncService().push(version));
+});
+
+ipc.on("sync-pull", (version, reply) => {
+    reply(getInstanceSyncService().pull(version));
+});
+
+ipc.on("sync-resolve-conflict", (args, reply) => {
+    reply(getInstanceSyncService().resolveConflict(args.version, args.keep));
+});

@@ -44,11 +44,10 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps): Fetc
             let integrityPassed = version.contentHashes.length > 0;
             const pathsToAdd = new Set<string>();
             for(const contentHash of version.contentHashes){
-                const filePath = contentHash.path;
-                const hash = contentHash.hash;
+                const { path: filePath, hash } = contentHash;
                 const normalizedPath = toManifestPath(filePath);
                 const file = filesByPath.get(normalizedPath);
-                if(claimedPaths.has(normalizedPath) || file === undefined || await md5(file.absPath) != hash){
+                if(claimedPaths.has(normalizedPath) || file === undefined || await md5(file.absPath) !== hash){
                     integrityPassed = false;
                     break;
                 }
