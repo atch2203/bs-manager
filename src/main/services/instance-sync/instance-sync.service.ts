@@ -278,9 +278,18 @@ export class InstanceSyncService {
 
     public async linkExisting(version: BSVersion, opts: { storeTarget: string; instanceId: string }): Promise<SyncStatus> {
         this.assertSyncable(version);
-        await this.requireRemote(this.deps.createStore(opts.storeTarget), opts.instanceId);
+        const remote = await this.requireRemote(this.deps.createStore(opts.storeTarget), opts.instanceId);
         await this.deps.versions.setVersionSyncInstanceId(version, opts.instanceId);
-        this.deps.state.save(this.freshState(opts.instanceId, opts.storeTarget));
+        const state = this.freshState(opts.instanceId, opts.storeTarget);
+        this.deps.state.save(state);
+
+        // Same content on both sides: start in sync instead of asking which side to keep
+        const link = await this.linked(version);
+        const files = await this.scan(link.root, state);
+        const local = await classifyInstance(files, this.deps.createResolvers(version, link.root));
+        if (buildConflictReport(null, local, remote).both.length === 0) {
+            this.markSynced(state, remote.revision, files);
+        }
         return this.getStatus(version);
     }
 

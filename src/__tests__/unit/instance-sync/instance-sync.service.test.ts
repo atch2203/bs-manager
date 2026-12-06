@@ -386,4 +386,26 @@ describe("InstanceSyncService", () => {
             expect((data as { version: BSVersion }).version.BSVersion).toBe("1.41.0");
         });
     });
+
+    describe("linking an identical folder", () => {
+        it("is in sync right away when nothing differs", async () => {
+            const { data: first } = await create(v1408, "T");
+            const other: BSVersion = { BSVersion: "1.40.8", name: "Other" };
+            installed.push(other);
+            await put(other, "UserData/cfg.json", "v1");
+            await deps.versions.setVersionSyncInstanceId(v1408, null);
+
+            expect(await service.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId })).toBe("in-sync");
+        });
+
+        it("still reports a conflict when something differs", async () => {
+            const { data: first } = await create(v1408, "T");
+            const other: BSVersion = { BSVersion: "1.40.8", name: "Other" };
+            installed.push(other);
+            await put(other, "UserData/cfg.json", "different");
+            await deps.versions.setVersionSyncInstanceId(v1408, null);
+
+            expect(await service.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId })).toBe("conflict");
+        });
+    });
 });
