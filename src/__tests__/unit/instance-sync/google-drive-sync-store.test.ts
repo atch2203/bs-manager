@@ -1,0 +1,125 @@
+import crypto from "crypto";
+import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
+import os from "os";
+import path from "path";
+import { GoogleDriveSyncStore } from "main/services/instance-sync/google-drive-sync-store";
+import { RemoteStillSyncingError } from "main/services/instance-sync/sync-errors";
+import { SyncManifest } from "main/services/instance-sync/sync-manifest.model";
+import { FakeDriveApi } from "./fake-drive-api";
+
+const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
+
+const manifest = (instanceId: string, revision = "r1", createdAt = "2026-12-05T00:00:00.000Z"): SyncManifest => ({
+    schemaVersion: 1, instanceId, name: "T", revision, parentRevision: null, createdAt, createdBy: "pc",
+    game: { version: "1.40.8", store: "steam" }, mods: [], maps: [], models: [],
+    files: { "UserData/cfg.json": { sha256: sha256("cfg"), size: 3 } },
+});
+
+describe("GoogleDriveSyncStore", () => {
+    let drive: FakeDriveApi;
+    let store: GoogleDriveSyncStore;
+    let tmp: string;
+
+    const src = async (name: string, content: string) => {
+        const p = path.join(tmp, name);
+        await writeFile(p, content);
+        return p;
+    };
+
+    beforeEach(async () => {
+        drive = new FakeDriveApi();
+        store = new GoogleDriveSyncStore(drive, drive.rootId);
+        tmp = await mkdtemp(path.join(os.tmpdir(), "bsm-gdrive-"));
+    });
+    afterEach(async () => { await rm(tmp, { recursive: true, force: true }); });
+
+    it("round-trips manifest and index", async () => {
+        await store.writeManifest(manifest("id-1"));
+        await store.writeIndexEntry({ instanceId: "id-1", name: "A", gameVersion: "1.40.8", revision: "r1", updatedAt: "t" });
+        await store.writeIndexEntry({ instanceId: "id-2", name: "B", gameVersion: "1.40.8", revision: "r1", updatedAt: "t" });
+        await store.writeManifest({ ...manifest("id-1"), revision: "r2" });
+
+        expect((await store.readManifest("id-1")).revision).toBe("r2");
+        expect(Object.keys(await store.readIndex()).sort()).toEqual(["id-1", "id-2"]);
+        expect(drive.childrenOf(drive.at("id-1").id).filter(n => n.name === "manifest.json")).toHaveLength(1);
+    });
+
+    it("returns null / empty when nothing exists", async () => {
+        expect(await store.readManifest("nope")).toBeNull();
+        expect(await store.readIndex()).toEqual({});
+    });
+
+    it("treats a half-written manifest as still syncing", async () => {
+        const inst = await drive.createFolder(drive.rootId, "id-1");
+        drive.putFile(inst, "manifest.json", "{\"schema");
+
+        await expect(store.readManifest("id-1")).rejects.toBeInstanceOf(RemoteStillSyncingError);
+    });
+
+    it("stores uploaded files at their real paths and reads them back", async () => {
+        await store.writeFile("id-1", "UserData/Mod's \\Cfg/cfg.json", await src("cfg", "cfg"));
+        await store.writeFile("id-1", "UserData/Mod's \\Cfg/cfg.json", await src("cfg2", "cfg2"));
+
+        expect(drive.at("id-1/files/UserData/Mod's \\Cfg/cfg.json")).toBeDefined();
+        expect(drive.childrenOf(drive.at("id-1/files/UserData/Mod's \\Cfg").id)).toHaveLength(1);
+        const dest = path.join(tmp, "out", "cfg.json");
+        await store.readFileTo("id-1", "UserData/Mod's \\Cfg/cfg.json", dest);
+        expect(await readFile(dest, "utf-8")).toBe("cfg2");
+    });
+
+    it("checks files by size and Drive's sha256 without downloading", async () => {
+        await store.writeFile("id-1", "UserData/cfg.json", await src("cfg", "cfg"));
+        drive.calls.length = 0;
+
+        expect(await store.hasFile("id-1", "UserData/cfg.json", { sha256: sha256("cfg"), size: 3 })).toBe(true);
+        expect(await store.hasFile("id-1", "UserData/cfg.json", { sha256: "bad", size: 3 })).toBe(false);
+        expect(await store.hasFile("id-1", "UserData/missing.json", { sha256: "x", size: 1 })).toBe(false);
+        expect(drive.calls).not.toContain("downloadTo");
+        expect(drive.calls).not.toContain("downloadText");
+    });
+
+    it("archives files to history with that revision's manifest", async () => {
+        await store.writeFile("id-1", "Plugins/Old.dll", await src("old", "OLD"));
+
+        await store.archiveToHistory("id-1", "r1", ["Plugins/Old.dll"], manifest("id-1"));
+
+        expect(drive.at("id-1/history/r1/Plugins/Old.dll")).toBeDefined();
+        expect(drive.at("id-1/files/Plugins/Old.dll")).toBeUndefined();
+        expect((await store.readHistoryManifest("id-1", "r1")).revision).toBe("r1");
+        expect(await store.readHistoryManifest("id-1", "nope")).toBeNull();
+    });
+
+    it("prunes history to the newest revisions", async () => {
+        for (let i = 1; i <= 12; i++) {
+            await store.archiveToHistory("id-1", `r${i}`, [], manifest("id-1", `r${i}`, new Date(Date.UTC(2026, 0, i)).toISOString()));
+        }
+        const history = drive.at("id-1/history").id;
+        await drive.createFolder(history, "conflict-copies");
+
+        await store.pruneHistory("id-1", 10);
+
+        expect(drive.childrenOf(history).map(n => n.name).sort()).toEqual(["conflict-copies", ...Array.from({ length: 10 }, (_, i) => `r${i + 3}`)].sort());
+    });
+
+    it("creates README.txt once", async () => {
+        await store.ensureReadme("id-1");
+        await store.ensureReadme("id-1");
+
+        expect(drive.childrenOf(drive.at("id-1").id).filter(n => n.name === "README.txt")).toHaveLength(1);
+    });
+
+    it("reports and archives duplicate manifests and indexes as conflict copies", async () => {
+        await store.writeManifest(manifest("id-1"));
+        const inst = drive.at("id-1").id;
+        drive.putFile(inst, "manifest.json", JSON.stringify({ ...manifest("id-1"), revision: "other-pc" }));
+        drive.putFile(drive.rootId, "instances.json", "{}");
+        drive.putFile(drive.rootId, "instances.json", "{}");
+
+        expect(await store.findConflictCopies("id-1")).toHaveLength(2);
+
+        await store.archiveConflictCopies("id-1");
+
+        expect(await store.findConflictCopies("id-1")).toEqual([]);
+        expect(drive.childrenOf(inst).filter(n => n.name === "manifest.json")).toHaveLength(1);
+    });
+});
