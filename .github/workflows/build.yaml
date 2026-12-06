@@ -11,6 +11,11 @@ jobs:
     release:
         runs-on: ${{ matrix.os }}
 
+        # Optional built-in Google OAuth client for Drive sync (read by electron.vite.config.mts at build time).
+        env:
+            BSM_DRIVE_CLIENT_ID: ${{ secrets.BSM_DRIVE_CLIENT_ID }}
+            BSM_DRIVE_CLIENT_SECRET: ${{ secrets.BSM_DRIVE_CLIENT_SECRET }}
+
         strategy:
             fail-fast: false
             matrix:
