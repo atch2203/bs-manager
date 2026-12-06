@@ -7,6 +7,7 @@ export interface DriveFile {
     /** Drive's sha256Checksum (files only). */
     sha256?: string;
     modifiedTime: string;
+    createdTime?: string;
 }
 
 /**

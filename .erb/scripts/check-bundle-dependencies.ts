@@ -59,3 +59,12 @@ if (undeclaredDependencies.length > 0) {
 }
 
 console.log(`Checked ${externalModules.size} external runtime dependencies in ${mainBundlePath}`);
+
+// The main process must be a single file: a chunk requiring "../main.js" re-runs the whole main process.
+const mainChunksPath = path.join(paths.appPath, "dist", "main", "chunks");
+if (fs.existsSync(mainChunksPath)) {
+    const offending = fs.readdirSync(mainChunksPath).filter(file => fs.readFileSync(path.join(mainChunksPath, file), "utf8").includes('require("../main.js")'));
+    if (offending.length) {
+        throw new Error(`Main bundle chunks re-require main.js (main process would run twice): ${offending.join(", ")}`);
+    }
+}

@@ -189,4 +189,15 @@ describe("GoogleDriveAuthService", () => {
 
         await expect(pending).rejects.toMatchObject({ code: "sync-drive-auth-cancelled" });
     });
+
+    it("uses the built-in client when none is configured, and a configured one over it", async () => {
+        const { deps } = setup();
+        const service = new GoogleDriveAuthService({ ...deps, builtInClient: { clientId: "builtin-id", clientSecret: "builtin-secret" } });
+
+        expect(await service.getStatus()).toMatchObject({ configured: true, clientId: "builtin-id", usingBuiltInClient: true });
+        await service.setClient("own-id", "own-secret");
+        expect(await service.getStatus()).toMatchObject({ clientId: "own-id", usingBuiltInClient: false });
+        await service.setClient("", "");
+        expect(await service.getStatus()).toMatchObject({ clientId: "builtin-id", usingBuiltInClient: true });
+    });
 });

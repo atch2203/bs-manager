@@ -27,6 +27,29 @@ const defineEnvironment = {
     "process.env.DEBUG_PROD": JSON.stringify(process.env.DEBUG_PROD ?? "false"),
 };
 
+/**
+ * Optional built-in Google OAuth client for Drive sync (main process only, never the renderer).
+ * From BSM_DRIVE_CLIENT_ID / BSM_DRIVE_CLIENT_SECRET, else a git-ignored `google-drive-tokens` file
+ * with `ID=...` and `SECRET=...` lines. Desktop-app client secrets are not confidential.
+ */
+function builtInDriveClient(): string {
+    let clientId = process.env.BSM_DRIVE_CLIENT_ID;
+    let clientSecret = process.env.BSM_DRIVE_CLIENT_SECRET;
+    const file = path.join(rootPath, "google-drive-tokens");
+    if ((!clientId || !clientSecret) && fs.existsSync(file)) {
+        const values = Object.fromEntries(fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean)
+            .map(line => { const i = line.search(/[=:]/); return [line.slice(0, i).trim(), line.slice(i + 1).trim()]; }));
+        clientId ||= values.ID;
+        clientSecret ||= values.SECRET;
+    }
+    return clientId && clientSecret ? JSON.stringify({ clientId, clientSecret }) : "";
+}
+
+const mainDefine = {
+    ...defineEnvironment,
+    "process.env.BSM_DRIVE_CLIENT": JSON.stringify(builtInDriveClient()),
+};
+
 const rendererPages = [
     "index.html",
     "launcher.html",
@@ -39,7 +62,7 @@ const rendererPages = [
 export default defineConfig({
     main: {
         resolve: { alias: aliases },
-        define: defineEnvironment,
+        define: mainDefine,
         build: {
             outDir: mainDistPath,
             emptyOutDir: false,
@@ -51,6 +74,9 @@ export default defineConfig({
                 external: runtimeDependencies,
                 output: {
                     entryFileNames: "[name].js",
+                    // Lazy chunks (e.g. node-fetch loaded by Google's HTTP client) would `require("../main.js")`,
+                    // which runs the whole main process a second time (every IPC handler registered twice).
+                    inlineDynamicImports: true,
                 },
             },
         },

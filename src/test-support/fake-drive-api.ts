@@ -29,6 +29,7 @@ export class FakeDriveApi implements DriveApi {
             size: n.content?.length,
             sha256: n.content ? crypto.createHash("sha256").update(n.content).digest("hex") : undefined,
             modifiedTime: new Date(Date.UTC(2026, 0, 1) + n.modified * 1000).toISOString(),
+            createdTime: new Date(Date.UTC(2026, 0, 1) + Number(n.id.slice(2)) * 1000).toISOString(),
         };
     }
 

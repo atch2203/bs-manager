@@ -20,7 +20,7 @@ export function GoogleDriveSettings() {
     useEffect(() => {
         instanceSync.driveStatus().then(s => {
             setStatus(s);
-            setClientId(s.clientId ?? "");
+            setClientId(s.usingBuiltInClient ? "" : s.clientId ?? "");
         }).catch(() => undefined);
     }, []);
 
@@ -45,14 +45,20 @@ export function GoogleDriveSettings() {
                 </ol>
             </details>
 
+            {status?.usingBuiltInClient && <p className="text-sm">{t("pages.settings.instance-sync-drive.using-built-in")}</p>}
             <label htmlFor="drive-client-id" className="text-sm font-bold">{t("pages.settings.instance-sync-drive.client-id")}</label>
             <input id="drive-client-id" className={inputClass} value={clientId} onChange={e => setClientId(e.target.value)} placeholder="1234-abc.apps.googleusercontent.com" />
             <label htmlFor="drive-client-secret" className="text-sm font-bold">{t("pages.settings.instance-sync-drive.client-secret")}</label>
             <input id="drive-client-secret" type="password" className={inputClass} value={clientSecret} onChange={e => setClientSecret(e.target.value)} placeholder={status?.configured ? "••••••••" : ""} />
-            {!!status?.clientId && clientId.trim() !== status.clientId && (
+            {!!status?.clientId && !!clientId.trim() && clientId.trim() !== status.clientId && (
                 <p className="text-sm text-yellow-600 dark:text-yellow-400">{t("pages.settings.instance-sync-drive.client-change-warning")}</p>
             )}
-            <BsmButton typeColor="secondary" className="rounded-md px-3 py-1 self-start" withBar={false} disabled={busy || !clientId.trim() || !clientSecret.trim()} text="pages.settings.instance-sync-drive.save-client" onClick={() => act(() => instanceSync.driveSetClient(clientId, clientSecret))} />
+            <div className="flex gap-2">
+                <BsmButton typeColor="secondary" className="rounded-md px-3 py-1" withBar={false} disabled={busy || !clientId.trim() || !clientSecret.trim()} text="pages.settings.instance-sync-drive.save-client" onClick={() => act(() => instanceSync.driveSetClient(clientId, clientSecret))} />
+                {status?.configured && !status.usingBuiltInClient && (
+                    <BsmButton typeColor="cancel" className="rounded-md px-3 py-1" withBar={false} disabled={busy} text="pages.settings.instance-sync-drive.use-built-in" onClick={async () => { await act(() => instanceSync.driveSetClient("", "")); setClientId(""); setClientSecret(""); }} />
+                )}
+            </div>
 
             <p className="text-sm mt-2">
                 {status?.signedIn

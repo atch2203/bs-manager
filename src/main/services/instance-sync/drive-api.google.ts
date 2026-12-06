@@ -8,7 +8,7 @@ import type { OAuth2Client } from "google-auth-library";
 import { DriveApi, DriveFile } from "./drive-api";
 
 const FOLDER_MIME = "application/vnd.google-apps.folder";
-const FILE_FIELDS = "id,name,mimeType,size,sha256Checksum,modifiedTime,appProperties";
+const FILE_FIELDS = "id,name,mimeType,size,sha256Checksum,modifiedTime,createdTime,appProperties";
 /** sha256 written by BS Manager with the content (Drive may fill sha256Checksum later). */
 const SHA_PROPERTY = "bsmSha256";
 /** Metadata requests must not hang a launch on a stalled connection. Uploads/downloads have no limit. */
@@ -29,6 +29,7 @@ export function toDriveFile(f: DriveV3.Schema$File): DriveFile {
         size: f.size != null ? Number(f.size) : undefined,
         sha256: f.appProperties?.[SHA_PROPERTY] ?? f.sha256Checksum ?? undefined,
         modifiedTime: f.modifiedTime,
+        createdTime: f.createdTime ?? undefined,
     };
 }
 

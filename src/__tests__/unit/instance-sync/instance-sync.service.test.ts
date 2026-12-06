@@ -1058,4 +1058,23 @@ describe("InstanceSyncService", () => {
 
         await expect(lastValueFrom(service.moveToTarget(v1408, path.join(base, "broken")))).rejects.toMatchObject({ code: "sync-drive-auth" });
     });
+
+    it("runs operations on one instance one after another", async () => {
+        const { data: first } = await create(v1408, "T");
+        await put(v1408, "UserData/cfg.json", "v2");
+        const realCreate = deps.createStore;
+        let uploads = 0;
+        deps.createStore = target => {
+            const store = realCreate(target);
+            const writeFile = store.writeFile.bind(store);
+            store.writeFile = async (...args: Parameters<typeof store.writeFile>) => { uploads++; await new Promise(r => { setTimeout(r, 20); }); return writeFile(...args); };
+            return store;
+        };
+
+        const results = await Promise.allSettled([lastValueFrom(service.push(v1408)), lastValueFrom(service.push(v1408))]);
+
+        expect(uploads).toBe(1);
+        expect(results.map(r => r.status)).toEqual(["fulfilled", "fulfilled"]);
+        expect((await new FolderSyncStore(syncRoot).readManifest(first.instanceId)).files["UserData/cfg.json"].size).toBe(2);
+    });
 });

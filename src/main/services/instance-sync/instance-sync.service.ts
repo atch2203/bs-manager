@@ -141,7 +141,19 @@ async function linkedContentRoots(root: string): Promise<string[]> {
 }
 
 export class InstanceSyncService {
+    /** Per-instance queue: push/pull/move on one instance never overlap (each has its own Drive listing cache). */
+    private readonly locks = new Map<string, Promise<unknown>>();
+
     constructor(private readonly deps: InstanceSyncDeps) {}
+
+    private exclusive<T>(instanceId: string, work: () => Promise<T>): Promise<T> {
+        const previous = this.locks.get(instanceId) ?? Promise.resolve();
+        const run = previous.catch(() => undefined).then(work);
+        const settled = run.catch(() => undefined);
+        this.locks.set(instanceId, settled);
+        settled.then(() => { if (this.locks.get(instanceId) === settled) { this.locks.delete(instanceId); } });
+        return run;
+    }
 
     private assertSyncable(version: BSVersion): void {
         if (version.steam || version.oculus) {
@@ -475,6 +487,8 @@ export class InstanceSyncService {
 
     public push(version: BSVersion, force = false): Observable<Progression<SyncManifest>> {
         return asProgress(async subscriber => {
+            const { instanceId } = await this.linked(version, false);
+            return this.exclusive(instanceId, async () => {
             const link = await this.linked(version);
             await this.recoverInterruptedPulls(link.instanceId);
             if (!force) {
@@ -487,12 +501,15 @@ export class InstanceSyncService {
                 }
             }
             return this.pushLinked(version, link, null, await link.store.readManifest(link.instanceId), subscriber);
+            });
         });
     }
 
     public pull(version: BSVersion, opts: { force?: boolean; allowShared?: boolean } = {}): Observable<Progression<PullOutcome>> {
         const { force = false, allowShared = false } = opts;
         return asProgress(async subscriber => {
+            const { instanceId } = await this.linked(version, false);
+            return this.exclusive(instanceId, async () => {
             const link = await this.linked(version);
             if (!force) {
                 const status = await this.statusOf(link);
@@ -518,6 +535,7 @@ export class InstanceSyncService {
             await this.deps.versions.setVersionSyncInstanceId(version, null);
             await this.deps.versions.setVersionSyncInstanceId(outcome.version, link.instanceId);
             return outcome;
+            });
         });
     }
 
@@ -544,6 +562,8 @@ export class InstanceSyncService {
      */
     public moveToTarget(version: BSVersion, storeTarget: string): Observable<Progression<SyncManifest>> {
         return asProgress(async subscriber => {
+            const { instanceId } = await this.linked(version, false);
+            return this.exclusive(instanceId, async () => {
             const link = await this.linked(version);
             const status = await this.statusOf(link);
             if (status === "remote-syncing") {
@@ -563,6 +583,7 @@ export class InstanceSyncService {
             const oldManifest = await link.store.readManifest(link.instanceId);
             const moved: Linked = { ...link, store: target, state: { ...link.state, ...this.targetFields(storeTarget) } };
             return this.pushLinked(version, moved, oldManifest?.name ?? null, null, subscriber, oldManifest);
+            });
         });
     }
 

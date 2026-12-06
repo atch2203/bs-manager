@@ -32,6 +32,8 @@ export interface DriveAuthDeps {
         cancel?(): void;
     }>;
     fetchAccount(client: OAuthClientLike): Promise<{ accountId: string; email: string }>;
+    /** OAuth client compiled into this build, used when the user has not set one. */
+    builtInClient?: { clientId: string; clientSecret: string } | null;
 }
 
 export interface DriveAuthStatus {
@@ -42,6 +44,8 @@ export interface DriveAuthStatus {
     accountId?: string;
     /** Tokens are stored without OS encryption (Linux without a keyring). */
     insecureStorage: boolean;
+    /** The client in use is the one built into this app (not one set in settings). */
+    usingBuiltInClient: boolean;
 }
 
 interface SavedAuth {
@@ -65,9 +69,14 @@ export class GoogleDriveAuthService {
         this.pendingSignIn?.cancel();
     }
 
-    private client(): { clientId: string; clientSecret: string } | null {
+    private configuredClient(): { clientId: string; clientSecret: string } | null {
         const c = this.deps.config.get<{ clientId: string; clientSecret: string }>(CLIENT_KEY);
         return c?.clientId && c?.clientSecret ? c : null;
+    }
+
+    private client(): { clientId: string; clientSecret: string } | null {
+        const builtIn = this.deps.builtInClient;
+        return this.configuredClient() ?? (builtIn?.clientId && builtIn?.clientSecret ? builtIn : null);
     }
 
     private async saved(): Promise<SavedAuth | null> {
@@ -95,14 +104,19 @@ export class GoogleDriveAuthService {
             email: signedIn ? saved.email : undefined,
             accountId: signedIn ? saved.accountId : undefined,
             insecureStorage: !this.deps.secureStore.available(),
+            usingBuiltInClient: !!client && !this.configuredClient(),
         };
     }
 
-    /** Set the OAuth client. A different client cannot use the old sign-in, so it is forgotten. */
+    /**
+     * Set the OAuth client; empty values go back to the built-in client.
+     * A different client cannot use the old sign-in, so it is forgotten.
+     */
     public setClient(clientId: string, clientSecret: string): Promise<void> {
         const previous = this.client();
-        this.deps.config.set(CLIENT_KEY, { clientId: clientId.trim(), clientSecret: clientSecret.trim() });
-        return previous?.clientId !== clientId.trim() ? this.deps.secureStore.clear() : Promise.resolve();
+        const own = clientId.trim() && clientSecret.trim() ? { clientId: clientId.trim(), clientSecret: clientSecret.trim() } : null;
+        this.deps.config.set(CLIENT_KEY, own);
+        return previous?.clientId !== this.client()?.clientId ? this.deps.secureStore.clear() : Promise.resolve();
     }
 
     public async signIn(): Promise<DriveAuthStatus> {

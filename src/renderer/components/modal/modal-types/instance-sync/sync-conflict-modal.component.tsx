@@ -14,27 +14,43 @@ export interface SyncConflictData {
     allowLaunch: boolean;
 }
 
-const CHANGE_SIGN = { added: "+", removed: "−", changed: "~" } as const;
+function sideText(t: (key: string) => string, change: string | undefined, detail: string | undefined, present: boolean, hasBase: boolean): string {
+    if (!hasBase) {
+        // No common sync point: only say what each side has
+        return present ? `${t("modals.instance-sync.conflict.change.present")}${detail ? ` (${detail})` : ""}` : t("modals.instance-sync.conflict.change.absent");
+    }
+    if (change) {
+        return `${t(`modals.instance-sync.conflict.change.${change}`)}${detail && change !== "removed" ? ` (${detail})` : ""}`;
+    }
+    return present ? `${t("modals.instance-sync.conflict.change.unchanged")}${detail ? ` (${detail})` : ""}` : t("modals.instance-sync.conflict.change.absent");
+}
 
-function ItemLine({ item }: { item: ConflictItem }) {
-    const change = item.local ?? item.remote;
-    const differs = item.localDetail && item.remoteDetail && item.localDetail !== item.remoteDetail;
+/** One row: what it is, then what this PC and the sync location each did with it. */
+function ItemLine({ item, hasBase }: { item: ConflictItem; hasBase: boolean }) {
+    const t = useTranslation();
     return (
-        <li className="truncate text-sm">
-            <span className="inline-block w-4 font-mono">{CHANGE_SIGN[change]}</span>
-            <span className="opacity-60 mr-1">{item.kind}</span>
-            {item.label}
-            {differs && <span className="opacity-70"> ({item.localDetail} ≠ {item.remoteDetail})</span>}
+        <li className="grid grid-cols-[minmax(0,1fr)_9rem_9rem] gap-2 text-sm py-0.5">
+            <span className="truncate" title={item.label}><span className="opacity-60 mr-1">{t(`modals.instance-sync.conflict.kind.${item.kind}`)}</span>{item.label}</span>
+            <span className="truncate">{sideText(t, item.local, item.localDetail, item.localDetail !== undefined, hasBase)}</span>
+            <span className="truncate">{sideText(t, item.remote, item.remoteDetail, item.remoteDetail !== undefined, hasBase)}</span>
         </li>
     );
 }
 
-function Group({ title, items }: { title: string; items: ConflictItem[] }) {
+function Group({ title, items, hasBase }: { title: string; items: ConflictItem[]; hasBase: boolean }) {
+    const t = useTranslation();
     if (!items.length) { return null; }
     return (
         <>
             <h2 className="mt-3 font-bold">{title}</h2>
-            <ul className="ml-1">{items.map(i => <ItemLine key={i.key} item={i} />)}</ul>
+            <ul className="ml-1">
+                <li className="grid grid-cols-[minmax(0,1fr)_9rem_9rem] gap-2 text-xs opacity-60">
+                    <span />
+                    <span>{t("modals.instance-sync.conflict.this-pc")}</span>
+                    <span>{t("modals.instance-sync.conflict.synced")}</span>
+                </li>
+                {items.map(i => <ItemLine key={i.key} item={i} hasBase={hasBase} />)}
+            </ul>
         </>
     );
 }
@@ -63,9 +79,9 @@ export const SyncConflictModal: ModalComponent<SyncConflictChoice, SyncConflictD
             {report && (
                 <div className="mt-2 max-h-64 overflow-y-auto rounded-md bg-light-main-color-1 dark:bg-main-color-1 px-3 pb-2">
                     {!report.hasBase && <p className="pt-2 text-sm opacity-80">{t("modals.instance-sync.conflict.no-base")}</p>}
-                    <Group title={t(report.hasBase ? "modals.instance-sync.conflict.both" : "modals.instance-sync.conflict.differs")} items={report.both} />
-                    <Group title={t("modals.instance-sync.conflict.local-only")} items={report.localOnly} />
-                    <Group title={t("modals.instance-sync.conflict.remote-only")} items={report.remoteOnly} />
+                    <Group title={t(report.hasBase ? "modals.instance-sync.conflict.both" : "modals.instance-sync.conflict.differs")} items={report.both} hasBase={report.hasBase} />
+                    <Group title={t("modals.instance-sync.conflict.local-only")} items={report.localOnly} hasBase={report.hasBase} />
+                    <Group title={t("modals.instance-sync.conflict.remote-only")} items={report.remoteOnly} hasBase={report.hasBase} />
                 </div>
             )}
 

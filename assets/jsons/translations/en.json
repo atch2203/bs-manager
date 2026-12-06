@@ -257,6 +257,8 @@
                 "insecure-storage": "No system keyring was found: your Google sign-in is stored unencrypted on this PC.",
                 "sign-in": "Sign in with Google",
                 "cancel-sign-in": "Cancel sign-in",
+                "using-built-in": "Using the Google client built into this app. Fill in your own client below to replace it.",
+                "use-built-in": "Use built-in client",
                 "client-change-warning": "Changing the client signs you out. Instances synced with the old client are no longer visible to BS Manager (their files stay in Drive).",
                 "sign-out": "Sign out"
             },
@@ -1041,6 +1043,22 @@
                 "keep-local": "Keep this PC's",
                 "keep-remote": "Keep synced",
                     "launch-anyway": "Launch without syncing",
+                    "this-pc": "This PC",
+                    "synced": "Sync location",
+                    "change": {
+                        "added": "added",
+                        "removed": "deleted",
+                        "changed": "changed",
+                        "unchanged": "unchanged",
+                        "absent": "not there",
+                        "present": "has it"
+                    },
+                    "kind": {
+                        "mod": "mod",
+                        "map": "map",
+                        "model": "model",
+                        "file": "file"
+                    },
                     "remote-changed-other": "The synced copy was last pushed from another PC on {date}.",
                     "remote-changed-here": "The synced copy was last pushed from this PC on {date}.",
                     "local-synced": "This PC last synced on {date}.",

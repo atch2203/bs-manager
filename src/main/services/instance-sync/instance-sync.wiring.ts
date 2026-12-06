@@ -61,6 +61,16 @@ function createRemoteHashCache(filePath: string): HashCache {
     };
 }
 
+/** Built-in OAuth client injected at build time (electron.vite.config.mts); empty when none. */
+export function parseBuiltInClient(raw: string | undefined): { clientId: string; clientSecret: string } | null {
+    try {
+        const c = raw ? JSON.parse(raw) : null;
+        return c?.clientId && c?.clientSecret ? c : null;
+    } catch {
+        return null;
+    }
+}
+
 let driveAuth: GoogleDriveAuthService;
 
 export function getGoogleDriveAuth(): GoogleDriveAuthService {
@@ -71,6 +81,7 @@ export function getGoogleDriveAuth(): GoogleDriveAuthService {
         createOAuthClient: (clientId, clientSecret, redirectUri) => new OAuth2Client({ clientId, clientSecret, redirectUri }),
         startLoopback: startOAuthLoopback,
         fetchAccount: client => new GoogleDriveApi(client as OAuth2Client).about(),
+        builtInClient: parseBuiltInClient(process.env.BSM_DRIVE_CLIENT),
     });
     return driveAuth;
 }

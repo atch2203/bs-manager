@@ -150,4 +150,13 @@ describe("GoogleDriveSyncStore", () => {
         expect(drive.calls.filter(c => c === "findChildren")).toHaveLength(0);
         expect(drive.calls.filter(c => c === "listChildren").length).toBeLessThanOrEqual(4);
     });
+
+    it("uses the oldest of duplicate folders on every PC", async () => {
+        const older = (await drive.createFolder(drive.rootId, "id-1")).id;
+        const newer = (await drive.createFolder(drive.rootId, "id-1")).id;
+        drive.putFile(older, "manifest.json", JSON.stringify(manifest("id-1", "in-older")));
+        drive.putFile(newer, "manifest.json", JSON.stringify(manifest("id-1", "in-newer")));
+
+        expect((await new GoogleDriveSyncStore(drive, drive.rootId).readManifest("id-1")).revision).toBe("in-older");
+    });
 });

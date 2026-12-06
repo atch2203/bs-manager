@@ -39,11 +39,15 @@ export class GoogleDriveSyncStore implements SyncStore {
         return listing;
     }
 
-    /** Children named `name`, newest first (Drive allows duplicate names). */
+    /**
+     * Children named `name` (Drive allows duplicate names). Files: newest first (latest write wins).
+     * Folders: oldest created first, so every PC settles on the same folder when duplicates exist.
+     */
     private async named(folderId: string, name: string, folders: boolean): Promise<DriveFile[]> {
-        return (await this.children(folderId))
-            .filter(f => f.name === name && f.isFolder === folders)
-            .sort((a, b) => Date.parse(b.modifiedTime) - Date.parse(a.modifiedTime));
+        const matches = (await this.children(folderId)).filter(f => f.name === name && f.isFolder === folders);
+        return folders
+            ? matches.sort((a, b) => Date.parse(a.createdTime ?? a.modifiedTime) - Date.parse(b.createdTime ?? b.modifiedTime))
+            : matches.sort((a, b) => Date.parse(b.modifiedTime) - Date.parse(a.modifiedTime));
     }
 
     private async remember(folderId: string, file: DriveFile): Promise<void> {
