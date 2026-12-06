@@ -11,6 +11,8 @@ export interface InstanceSyncState {
     extraExcludes: string[];
     /** Absent means "ask". */
     launchMode?: LaunchSyncMode;
+    /** Items of the last pulled revision that upstream no longer had; kept in the manifest on push. */
+    missingUpstream?: { kind: "map" | "model" | "mod"; id: string }[];
 }
 
 interface ConfigStore {

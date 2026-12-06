@@ -1,4 +1,4 @@
-import { of, throwError } from "rxjs";
+import { from, of, throwError } from "rxjs";
 import { InstanceSyncService } from "renderer/services/instance-sync.service";
 import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
@@ -244,6 +244,64 @@ describe("renderer InstanceSyncService", () => {
             await service.afterExit(version);
 
             expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: expect.objectContaining({ allowLaunch: false }) }));
+        });
+    });
+
+    describe("launch review fixes", () => {
+        it("launches the version a keep-synced resolution moved the instance to (I2)", async () => {
+            const moved: BSVersion = { BSVersion: "1.41.0", name: "T" };
+            const sendV2 = jest.fn((channel: string) => {
+                if (channel === "sync-get-launch-mode") { return of("ask"); }
+                if (channel === "sync-get-status") { return of("conflict"); }
+                if (channel === "sync-resolve-conflict") { return of({ current: 1, total: 1, data: { version: moved, missingUpstream: [] } }); }
+                return of(null);
+            });
+            const { service, modals } = createService(sendV2);
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: "remote" });
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version: moved });
+        });
+
+        it("waits for a running post-exit sync before checking again (I3)", async () => {
+            const order: string[] = [];
+            let releaseStatus: () => void;
+            const slowStatus = new Promise<void>(resolve => { releaseStatus = resolve; });
+            let statusCalls = 0;
+            const sendV2 = jest.fn((channel: string) => {
+                if (channel === "sync-get-launch-mode") { return of("auto"); }
+                if (channel === "sync-get-status") {
+                    statusCalls++;
+                    if (statusCalls === 1) {
+                        order.push("exit-status");
+                        return from(slowStatus.then(() => { order.push("exit-status-done"); return "in-sync"; }));
+                    }
+                    order.push("launch-status");
+                    return of("in-sync");
+                }
+                return of(null);
+            });
+            const { service } = createService(sendV2);
+
+            const exit = service.afterExit(version);
+            const launch = service.beforeLaunch(version);
+            await new Promise(resolve => { setTimeout(resolve, 0); });
+            releaseStatus();
+            await Promise.all([exit, launch]);
+
+            expect(order).toEqual(["exit-status", "exit-status-done", "launch-status"]);
+        });
+
+        it("does not push after exit when the game is running again (I3)", async () => {
+            const sendV2 = jest.fn((channel: string) => {
+                if (channel === "sync-get-launch-mode") { return of("auto"); }
+                if (channel === "sync-get-status") { return of("local-changed"); }
+                return of({ current: 1, total: 1 });
+            });
+            const { service } = createService(sendV2);
+
+            await service.afterExit(version, () => true);
+
+            expect(sendV2).not.toHaveBeenCalledWith("sync-push", expect.anything());
         });
     });
 });

@@ -152,8 +152,8 @@ export class InstanceSyncService {
         return files;
     }
 
-    private markSynced(state: InstanceSyncState, revision: string, files: ScannedFile[]): void {
-        this.deps.state.save({ ...state, lastSyncedRevision: revision, lastSyncedFingerprint: fingerprint(files) });
+    private markSynced(state: InstanceSyncState, revision: string, files: ScannedFile[], missingUpstream = state.missingUpstream): void {
+        this.deps.state.save({ ...state, lastSyncedRevision: revision, lastSyncedFingerprint: fingerprint(files), missingUpstream });
     }
 
     private backupRoot(instanceId: string): string {
@@ -190,6 +190,10 @@ export class InstanceSyncService {
         } catch (e) {
             if (e instanceof RemoteStillSyncingError) { return "remote-syncing"; }
             throw e;
+        }
+        if (!remote && link.state.lastSyncedRevision) {
+            // Synced before but nothing there now: folder unplugged, not mounted yet, or deleted
+            throw new CustomError("The sync folder or this instance in it cannot be found", "sync-store-unavailable");
         }
         const [files, conflictCopies] = await Promise.all([
             this.scan(link.root, link.state),
@@ -234,12 +238,8 @@ export class InstanceSyncService {
             backupDir: path.join(this.backupRoot(link.instanceId), `pull-${stamp}`),
         }), outer);
 
-        if (result.missingUpstream.length === 0) {
-            this.markSynced(link.state, remote.revision, await this.scan(link.root, link.state));
-        } else {
-            // Not identical to the remote: keep it "remote-changed" so a push cannot drop the missing items
-            this.deps.state.save(link.state);
-        }
+        // Items upstream no longer serves are remembered, and kept in the manifest by later pushes
+        this.markSynced(link.state, remote.revision, await this.scan(link.root, link.state), result.missingUpstream);
         return { ...result, version };
     }
 
@@ -318,10 +318,25 @@ export class InstanceSyncService {
             machineId: this.deps.state.machineId(),
             extraExcludes: link.state.extraExcludes,
             cache,
+            carryForward: this.carryForward(link.state, previous),
         }), outer);
         await cache.save();
         this.markSynced(link.state, manifest.revision, await this.scan(link.root, link.state));
         return manifest;
+    }
+
+    /** References from the previous manifest to items the last pull could not download. */
+    private carryForward(state: InstanceSyncState, previous: SyncManifest | null): Pick<SyncManifest, "mods" | "maps" | "models"> | undefined {
+        const missing = state.missingUpstream ?? [];
+        if (!previous || !missing.length) {
+            return undefined;
+        }
+        const has = (kind: string, id: string) => missing.some(m => m.kind === kind && m.id === id);
+        return {
+            mods: previous.mods.filter(m => has("mod", String(m.versionId))),
+            maps: previous.maps.filter(m => has("map", m.hash)),
+            models: previous.models.filter(m => has("model", m.hash)),
+        };
     }
 
     public push(version: BSVersion, force = false): Observable<Progression<SyncManifest>> {

@@ -201,7 +201,7 @@ export class BSLauncherService {
                 if (!started) { return; }
                 // Let the launch state settle (finalize) before sync prompts appear
                 setTimeout(() => {
-                    this.instanceSync.afterExit(launchOptions.version).catch(noopLog);
+                    this.instanceSync.afterExit(launchOptions.version, () => this.versionRunning$.getValue() !== null).catch(noopLog);
                 }, 0);
             },
         }));

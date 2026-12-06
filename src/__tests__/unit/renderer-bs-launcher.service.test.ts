@@ -289,7 +289,7 @@ describe("renderer BSLauncherService instance sync hooks", () => {
         await lastValueFrom(service.launch(options));
         await tick();
 
-        expect(instanceSync.afterExit).toHaveBeenCalledWith(options.version);
+        expect(instanceSync.afterExit).toHaveBeenCalledWith(options.version, expect.any(Function));
     });
 
     it("skips the post-exit step when the launch failed", async () => {

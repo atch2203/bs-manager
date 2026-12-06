@@ -201,15 +201,18 @@ describe("InstanceSyncService", () => {
         const sha = (c: string) => crypto.createHash("sha256").update(c).digest("hex");
         const store = () => new FolderSyncStore(syncRoot);
 
-        it("does not mark synced when items are missing upstream (C1)", async () => {
+        it("treats a pull with missing upstream items as synced but keeps them on the next push (C1, launch I4)", async () => {
             const { data: first } = await create(v1408, "T");
             await store().writeManifest({ ...first, revision: "r2", parentRevision: first.revision, maps: [{ hash: "gone", folder: "G" }] });
             ports.downloadMap.mockResolvedValue(null);
 
             const { data } = await lastValueFrom(service.pull(v1408));
-
             expect(data.missingUpstream).toEqual([{ kind: "map", id: "gone" }]);
-            expect(await service.getStatus(v1408)).toBe("remote-changed");
+            expect(await service.getStatus(v1408)).toBe("in-sync");
+
+            await put(v1408, "UserData/cfg.json", "played");
+            const { data: pushed } = await lastValueFrom(service.push(v1408));
+            expect(pushed.maps).toEqual([{ hash: "gone", folder: "G" }]);
         });
 
         it("refuses to pull into a version whose content folders are links (C2)", async () => {
@@ -359,6 +362,28 @@ describe("InstanceSyncService", () => {
 
             expect(report.hasBase).toBe(false);
             expect(report.both.map(i => i.key)).toEqual(["file:UserData/cfg.json"]);
+        });
+    });
+
+    describe("launch review fixes", () => {
+        it("reports the sync folder as unavailable instead of remote-changed (I1)", async () => {
+            await create(v1408, "T");
+            await rm(syncRoot, { recursive: true, force: true });
+
+            await expect(service.getStatus(v1408)).rejects.toMatchObject({ code: "sync-store-unavailable" });
+        });
+
+        it("resolving a conflict by keeping the synced copy returns the version it now lives in (I2)", async () => {
+            const { data: first } = await create(v1408, "T");
+            const v1410: BSVersion = { BSVersion: "1.41.0" };
+            installed.push(v1410);
+            await mkdir(folderOf(v1410), { recursive: true });
+            await new FolderSyncStore(syncRoot).writeManifest({ ...first, revision: "r2", parentRevision: first.revision, game: { version: "1.41.0", store: "steam" } });
+            await put(v1408, "UserData/cfg.json", "local edit");
+
+            const { data } = await lastValueFrom(service.resolveConflict(v1408, "remote"));
+
+            expect((data as { version: BSVersion }).version.BSVersion).toBe("1.41.0");
         });
     });
 });

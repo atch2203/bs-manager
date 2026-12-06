@@ -31,6 +31,8 @@ export class InstanceSyncService {
     private readonly modals: ModalService;
     private readonly notifications: NotificationService;
     private readonly progressBar: ProgressBarService;
+    /** Post-exit sync still running; the next pre-launch check waits for it. */
+    private pendingExit: Promise<void> | null = null;
 
     private constructor() {
         this.ipc = IpcService.getInstance();
@@ -82,23 +84,26 @@ export class InstanceSyncService {
     }
 
     /** Show what differs, let the user keep one side (or launch without syncing when allowed). */
-    private async conflictFlow(version: BSVersion, allowLaunch: boolean): Promise<"resolved" | "launch" | "cancel"> {
+    private async conflictFlow(version: BSVersion, allowLaunch: boolean): Promise<{ outcome: "resolved" | "launch" | "cancel"; version: BSVersion }> {
         const report = await lastValueFrom(this.ipc.sendV2("sync-describe-conflict", version)).catch((): ConflictReport => null);
         const res = await this.modals.openModal(SyncConflictModal, { data: { version, report, allowLaunch } });
         if (res.exitCode !== ModalExitCode.COMPLETED) {
-            return "cancel";
+            return { outcome: "cancel", version };
         }
         if (res.data === "launch") {
-            return "launch";
+            return { outcome: "launch", version };
         }
         try {
-            await this.run(this.ipc.sendV2("sync-resolve-conflict", { version, keep: res.data }));
+            const result = await this.run(this.ipc.sendV2("sync-resolve-conflict", { version, keep: res.data }));
             this.notifications.notifySuccess({ title: `${NOTIF}.resolved.title`, desc: `${NOTIF}.resolved.msg` });
+            // Keeping the synced copy can move the instance to another version folder (game version changed)
+            const moved = (result as { version?: BSVersion } | undefined)?.version;
+            return { outcome: "resolved", version: moved ?? version };
         } catch (e) {
             logRenderError("Resolving sync conflict failed", e);
             this.notifications.notifyError({ title: `${NOTIF}.error.title`, desc: `${NOTIF}.error.msg` });
+            return { outcome: "resolved", version };
         }
-        return "resolved";
     }
 
     /** Mode and status for the launch hooks; null when this version does not sync around launches. */
@@ -113,6 +118,7 @@ export class InstanceSyncService {
 
     /** Runs before a launch from the BS Manager window. Never blocks play because of a sync problem. */
     public async beforeLaunch(version: BSVersion): Promise<{ launch: boolean; version: BSVersion }> {
+        await this.pendingExit;
         const go = (v: BSVersion = version) => ({ launch: true, version: v });
         let context: { mode: LaunchSyncMode; status: SyncStatus } | null;
         try {
@@ -143,16 +149,27 @@ export class InstanceSyncService {
                 return go((await this.pull(version)) ?? version);
             }
             case "conflict": {
-                const outcome = await this.conflictFlow(version, true);
-                return outcome === "cancel" ? { launch: false, version } : go();
+                const { outcome, version: resolved } = await this.conflictFlow(version, true);
+                return outcome === "cancel" ? { launch: false, version } : go(resolved);
             }
             default:
                 return go();
         }
     }
 
-    /** Runs after a game launched from the BS Manager window has exited. */
-    public async afterExit(version: BSVersion): Promise<void> {
+    /**
+     * Runs after a game launched from the BS Manager window has exited.
+     * `isRunning` reports whether a game was started again meanwhile; then nothing is pushed.
+     */
+    public afterExit(version: BSVersion, isRunning: () => boolean = () => false): Promise<void> {
+        const run = this.doAfterExit(version, isRunning).finally(() => {
+            if (this.pendingExit === run) { this.pendingExit = null; }
+        });
+        this.pendingExit = run;
+        return run;
+    }
+
+    private async doAfterExit(version: BSVersion, isRunning: () => boolean): Promise<void> {
         let context: { mode: LaunchSyncMode; status: SyncStatus } | null;
         try {
             context = await this.launchContext(version);
@@ -171,6 +188,9 @@ export class InstanceSyncService {
                 if (res.exitCode !== ModalExitCode.COMPLETED || res.data !== "push") {
                     return;
                 }
+            }
+            if (isRunning()) {
+                return; // never push while the game may be writing its files
             }
             await this.push(version);
             return;

@@ -17,6 +17,8 @@ export interface PushArgs {
     machineId: string;
     extraExcludes: string[];
     cache?: HashCache;
+    /** References to keep even though they are not on disk (items upstream no longer serves). */
+    carryForward?: Pick<SyncManifest, "mods" | "maps" | "models">;
 }
 
 /**
@@ -30,6 +32,12 @@ export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
 
             const scanned = await scanInstance(args.root, { extraExcludes: args.extraExcludes, cache: args.cache });
             const content = await classifyInstance(scanned, args.resolvers);
+            if (args.carryForward) {
+                const carry = args.carryForward;
+                content.mods.push(...carry.mods.filter(m => !content.mods.some(c => c.modId === m.modId)));
+                content.maps.push(...carry.maps.filter(m => !content.maps.some(c => c.hash === m.hash)));
+                content.models.push(...carry.models.filter(m => !content.models.some(c => c.file === m.file)));
+            }
             const absByPath = new Map(scanned.map(f => [f.path, f.absPath]));
 
             const manifest: SyncManifest = {
