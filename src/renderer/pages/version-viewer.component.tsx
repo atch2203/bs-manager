@@ -261,6 +261,7 @@ export function VersionViewer() {
                 syncLinked && !syncStatus && { text: "pages.version-viewer.dropdown.sync-unavailable", icon: "warning", onClick: () => instanceSync.openSettings(state).then(refreshSyncStatus) },
                 syncLinked && { text: "pages.version-viewer.dropdown.sync-settings", icon: "settings", onClick: () => instanceSync.openSettings(state).then(refreshSyncStatus) },
                 syncLinked && { text: "pages.version-viewer.dropdown.sync-unlink", icon: "unlink", onClick: syncUnlink },
+                !state.steam && !state.oculus && { text: "pages.version-viewer.dropdown.sync-export-zip", icon: "export", onClick: () => instanceSync.exportZip(state) },
                 { text: "pages.version-viewer.dropdown.create-shortcut", icon: "shortcut", onClick: createLaunchShortcut },
                 !state.steam && !state.oculus && { text: "pages.version-viewer.dropdown.uninstall", icon: "trash", onClick: uninstall }]} />
         </>

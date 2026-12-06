@@ -17,6 +17,7 @@ jest.mock("renderer/components/modal/modal-types/instance-sync/pre-pull-modal.co
 jest.mock("renderer/components/modal/modal-types/instance-sync/push-after-exit-modal.component", () => ({ PushAfterExitModal: "PushAfterExitModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/sync-settings-modal.component", () => ({ SyncSettingsModal: "SyncSettingsModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/unlink-sync-modal.component", () => ({ UnlinkSyncModal: "UnlinkSyncModal" }));
+jest.mock("renderer/components/modal/modal-types/instance-sync/import-zip-modal.component", () => ({ ImportZipModal: "ImportZipModal" }));
 
 const version: BSVersion = { BSVersion: "1.40.8" };
 
@@ -360,5 +361,63 @@ describe("renderer InstanceSyncService", () => {
         await service.openSettings(version);
 
         expect(sendV2).toHaveBeenCalledWith("sync-set-extra-excludes", { version, excludes: ["UserData/Big/"] });
+    });
+
+    describe("zip", () => {
+        it("exports to the file the user picks", async () => {
+            const sendV2 = jest.fn((channel: string) => (channel === "save-file" ? of("/out/T.zip") : of({ current: 1, total: 1, data: "/out/T.zip" })));
+            const { service, notifications } = createService(sendV2);
+
+            await service.exportZip(version);
+
+            expect(sendV2).toHaveBeenCalledWith("sync-export-zip", { version, outPath: "/out/T.zip" });
+            expect(notifications.notifySuccess).toHaveBeenCalledTimes(1);
+        });
+
+        it("does nothing when the save dialog is cancelled", async () => {
+            const sendV2 = jest.fn((channel: string) => (channel === "save-file" ? of(null) : of(undefined)));
+            const { service } = createService(sendV2);
+
+            await service.exportZip(version);
+
+            expect(sendV2).not.toHaveBeenCalledWith("sync-export-zip", expect.anything());
+        });
+
+        it("imports the picked zip with the mode chosen in the window", async () => {
+            const info = { instanceId: "i", name: "T", gameVersion: "1.40.8", linkedVersion: version };
+            const created: BSVersion = { BSVersion: "1.40.8", name: "T" };
+            const sendV2 = jest.fn((channel: string) => {
+                if (channel === "open-dialog") { return of({ canceled: false, filePaths: ["/in/T.zip"] }); }
+                if (channel === "sync-read-zip") { return of(info); }
+                return of({ current: 1, total: 1, data: created });
+            });
+            const { service, modals } = createService(sendV2);
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: "update" });
+
+            expect(await service.importZip()).toEqual(created);
+            expect(modals.openModal).toHaveBeenCalledWith("ImportZipModal", { data: info });
+            expect(sendV2).toHaveBeenCalledWith("sync-import-zip", { zipPath: "/in/T.zip", mode: "update" });
+        });
+
+        it("does not import when the window is cancelled", async () => {
+            const sendV2 = jest.fn((channel: string) => {
+                if (channel === "open-dialog") { return of({ canceled: false, filePaths: ["/in/T.zip"] }); }
+                return of({ instanceId: "i", name: "T", gameVersion: "1.40.8", linkedVersion: null });
+            });
+            const { service } = createService(sendV2);
+
+            expect(await service.importZip()).toBeNull();
+            expect(sendV2).not.toHaveBeenCalledWith("sync-import-zip", expect.anything());
+        });
+
+        it("explains a file that is not a sync export", async () => {
+            const sendV2 = jest.fn((channel: string) => (channel === "open-dialog"
+                ? of({ canceled: false, filePaths: ["/in/x.zip"] })
+                : throwError(() => new CustomError("x", "sync-invalid-zip"))));
+            const { service, notifications } = createService(sendV2);
+
+            expect(await service.importZip()).toBeNull();
+            expect(notifications.notifyWarning.mock.calls[0][0].title).toBe("notifications.instance-sync.sync-invalid-zip.title");
+        });
     });
 });

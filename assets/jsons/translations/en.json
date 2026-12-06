@@ -207,6 +207,7 @@
             "sync-settings": "Sync settings…",
             "sync-unlink": "Stop syncing",
             "sync-unavailable": "Sync folder not found…",
+            "sync-export-zip": "Export sync zip…",
                 "sync-push": {
                     "in-sync": "Push (in sync)",
                     "local-changed": "Push (local changes)",
@@ -230,7 +231,8 @@
             "dropdown": {
                 "refresh": "Refresh versions",
                 "import-version": "Import a version",
-                "from-sync-folder": "From sync folder…"
+                "from-sync-folder": "From sync folder…",
+                "import-sync-zip": "Import sync zip…"
             },
             "recommended": "recommended",
             "recommended-tooltip": "Most modable version"
@@ -395,6 +397,18 @@
     },
     "notifications": {
         "instance-sync": {
+                "sync-invalid-zip": {
+                    "title": "Not a sync export",
+                    "msg": "This zip was not exported by BS Manager's \"Export sync zip\", or it is incomplete."
+                },
+                "zip-exported": {
+                    "title": "Sync zip exported",
+                    "msg": "Mods, maps and models are referenced, not included: importing needs internet."
+                },
+                "zip-imported": {
+                    "title": "Sync zip imported",
+                    "msg": "The version now matches the zip."
+                },
                 "sync-invalid-exclude": {
                     "title": "Invalid excluded path",
                     "msg": "Excluded paths must be relative to the game folder (no \"..\" or absolute paths)."
@@ -856,6 +870,13 @@
     },
     "modals": {
         "instance-sync": {
+                "import-zip": {
+                    "title": "Import sync zip",
+                    "description": "Mods, maps and models are downloaded again. Importing never links the version to the zip.",
+                    "update-note": "{version} on this PC is linked to this instance. Updating replaces its content with the zip (your current files are backed up first).",
+                    "update": "Update linked version",
+                    "new": "Download as new version"
+                },
                 "unlink": {
                     "title": "Stop syncing?",
                     "description": "{version} will no longer sync on this PC. Nothing is deleted: the sync folder and your other PCs keep their copy.",

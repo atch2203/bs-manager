@@ -44,6 +44,14 @@ export function AvailableVersionsList() {
         }
     };
 
+    const importSyncZip = async () => {
+        const version = await instanceSync.importZip();
+        if (version) {
+            await versionManager.askInstalledVersions();
+            navigate(`/bs-version/${version.BSVersion}`, { state: version });
+        }
+    };
+
     const importVersion = () => {
         return lastValueFrom(versionManager.importVersion()).catch(() => {});
     };
@@ -82,6 +90,7 @@ export function AvailableVersionsList() {
                     { icon: "sync", text: "pages.available-versions.dropdown.refresh", onClick: refreshVersions },
                     { icon: "download", text: "pages.available-versions.dropdown.import-version", onClick: importVersion },
                     { icon: "sync", text: "pages.available-versions.dropdown.from-sync-folder", onClick: joinFromSyncFolder },
+                    { icon: "download", text: "pages.available-versions.dropdown.import-sync-zip", onClick: importSyncZip },
                 ]}
             />
         </div>

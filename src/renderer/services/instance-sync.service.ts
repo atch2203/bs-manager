@@ -5,6 +5,7 @@ import { PrePullModal } from "renderer/components/modal/modal-types/instance-syn
 import { PushAfterExitModal } from "renderer/components/modal/modal-types/instance-sync/push-after-exit-modal.component";
 import { SyncSettingsModal } from "renderer/components/modal/modal-types/instance-sync/sync-settings-modal.component";
 import { UnlinkSyncModal } from "renderer/components/modal/modal-types/instance-sync/unlink-sync-modal.component";
+import { ImportZipModal } from "renderer/components/modal/modal-types/instance-sync/import-zip-modal.component";
 import { SyncSetupModal, SyncSetupResult } from "renderer/components/modal/modal-types/instance-sync/sync-setup-modal.component";
 import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
@@ -70,6 +71,7 @@ export class InstanceSyncService {
             case "sync-unsupported-version":
             case "sync-not-linked":
             case "sync-invalid-exclude":
+            case "sync-invalid-zip":
                 logRenderError("Instance sync refused", error);
                 this.notifications.notifyWarning({ title: `${NOTIF}.${code}.title`, desc: `${NOTIF}.${code}.msg` });
                 return;
@@ -246,6 +248,48 @@ export class InstanceSyncService {
             }
         } catch (e) {
             await this.handleError(version, e);
+        }
+    }
+
+    /** Version menu → "Export sync zip…". */
+    public async exportZip(version: BSVersion): Promise<void> {
+        const outPath = await lastValueFrom(this.ipc.sendV2("save-file", {
+            filename: `${version.name ?? version.BSVersion} sync`,
+            filters: [{ name: "zip", extensions: ["zip"] }],
+        })).catch((): string => null);
+        if (!outPath) {
+            return;
+        }
+        try {
+            await this.run(this.ipc.sendV2("sync-export-zip", { version, outPath }));
+            this.notifications.notifySuccess({ title: `${NOTIF}.zip-exported.title`, desc: `${NOTIF}.zip-exported.msg` });
+        } catch (e) {
+            await this.handleError(version, e);
+        }
+    }
+
+    /** Add-version menu → "Import sync zip…". Resolves with the version that received the content. */
+    public async importZip(): Promise<BSVersion | null> {
+        const picked = await lastValueFrom(this.ipc.sendV2("open-dialog", {
+            properties: ["openFile"],
+            filters: [{ name: "zip", extensions: ["zip"] }],
+        })).catch((): null => null);
+        const zipPath = picked && !picked.canceled ? picked.filePaths?.[0] : null;
+        if (!zipPath) {
+            return null;
+        }
+        try {
+            const info = await lastValueFrom(this.ipc.sendV2("sync-read-zip", zipPath));
+            const res = await this.modals.openModal(ImportZipModal, { data: info });
+            if (res.exitCode !== ModalExitCode.COMPLETED || !res.data) {
+                return null;
+            }
+            const version = await this.run(this.ipc.sendV2("sync-import-zip", { zipPath, mode: res.data }));
+            this.notifications.notifySuccess({ title: `${NOTIF}.zip-imported.title`, desc: `${NOTIF}.zip-imported.msg` });
+            return version;
+        } catch (e) {
+            await this.handleError(null, e);
+            return null;
         }
     }
 
