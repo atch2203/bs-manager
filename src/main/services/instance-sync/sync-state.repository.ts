@@ -4,7 +4,9 @@ import { LaunchSyncMode } from "./sync-manifest.model";
 /** What this machine remembers about one synced instance. */
 export interface InstanceSyncState {
     instanceId: string;
-    storeKind: "folder";
+    storeKind: "folder" | "gdrive";
+    /** OAuth client ID used when the target is Google Drive (drive.file only sees that client's files). */
+    driveClientId?: string;
     storeTarget: string;
     lastSyncedRevision: string | null;
     lastSyncedFingerprint: string | null;
