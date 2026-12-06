@@ -10,9 +10,12 @@ export async function startOAuthLoopback(): Promise<{
     redirectUri: string;
     waitForCallback(timeoutMs: number): Promise<{ code?: string; state?: string; error?: string }>;
     close(): void;
+    cancel(): void;
 }> {
     let deliver: (result: { code?: string; state?: string; error?: string }) => void;
-    const result = new Promise<{ code?: string; state?: string; error?: string }>(resolve => { deliver = resolve; });
+    let abort: (e: Error) => void;
+    const result = new Promise<{ code?: string; state?: string; error?: string }>((resolve, reject) => { deliver = resolve; abort = reject; });
+    result.catch(() => undefined);
 
     const server = http.createServer((req, res) => {
         const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -35,8 +38,9 @@ export async function startOAuthLoopback(): Promise<{
         redirectUri: `http://127.0.0.1:${port}`,
         waitForCallback: timeoutMs => new Promise((resolve, reject) => {
             const timer = setTimeout(() => reject(new Error("Google sign-in timed out")), timeoutMs);
-            result.then(r => { clearTimeout(timer); resolve(r); });
+            result.then(r => { clearTimeout(timer); resolve(r); }, e => { clearTimeout(timer); reject(e); });
         }),
         close: () => { server.close(); server.closeAllConnections?.(); },
+        cancel: () => abort(new Error("Google sign-in cancelled")),
     };
 }

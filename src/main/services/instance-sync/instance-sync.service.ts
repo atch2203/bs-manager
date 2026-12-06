@@ -158,7 +158,8 @@ export class InstanceSyncService {
         };
     }
 
-    private async linked(version: BSVersion): Promise<Linked> {
+    /** `checkDriveClient` is false for changes that never touch the store (settings, location). */
+    private async linked(version: BSVersion, checkDriveClient = true): Promise<Linked> {
         const instanceId = (await this.deps.versions.getAllVersionMetadata(version))?.syncInstanceId;
         const state = instanceId ? this.deps.state.get(instanceId) : null;
         if (!state) {
@@ -166,8 +167,14 @@ export class InstanceSyncService {
         }
         const root = await this.deps.versions.getVersionPath(version);
         await this.assertSingleLink(instanceId, root);
-        if (state.storeKind === "gdrive" && state.driveClientId && state.driveClientId !== this.deps.currentDriveClientId?.()) {
-            throw new CustomError("This instance was synced with another Google OAuth client", "sync-drive-client-mismatch", { expected: state.driveClientId });
+        if (checkDriveClient && state.storeKind === "gdrive") {
+            const current = this.deps.currentDriveClientId?.();
+            if (!current) {
+                throw new CustomError("Google Drive is not set up", "sync-drive-not-configured");
+            }
+            if (state.driveClientId && state.driveClientId !== current) {
+                throw new CustomError("This instance was synced with another Google OAuth client", "sync-drive-client-mismatch", { expected: state.driveClientId });
+            }
         }
         return { instanceId, state, store: this.deps.createStore(state.storeTarget), root };
     }
@@ -274,7 +281,7 @@ export class InstanceSyncService {
             throw new CustomError("Sync manifest does not match its instance folder", "sync-invalid-manifest", remote.instanceId);
         }
         if (remote) {
-            const notReady = await findNotReady(store, instanceId, remote.files);
+            const notReady = await findNotReady(store, instanceId, remote.files, undefined, remote.revision);
             if (notReady.length) {
                 throw new RemoteStillSyncingError(notReady);
             }
@@ -429,7 +436,7 @@ export class InstanceSyncService {
     private async pushLinked(version: BSVersion, link: Linked, name: string | null, previous: SyncManifest | null, outer: Subscriber<Progression<unknown>>, carryFrom: SyncManifest | null = previous): Promise<SyncManifest> {
         if (previous) {
             // Never archive or overwrite a revision whose files have not fully arrived
-            const notReady = await findNotReady(link.store, link.instanceId, previous.files);
+            const notReady = await findNotReady(link.store, link.instanceId, previous.files, undefined, previous.revision);
             if (notReady.length) { throw new RemoteStillSyncingError(notReady); }
         }
         const metadata = await this.deps.versions.getAllVersionMetadata(version);
@@ -546,7 +553,11 @@ export class InstanceSyncService {
                 throw new CustomError(`Cannot move while ${status}`, "sync-conflict", { status });
             }
             const target = this.deps.createStore(storeTarget);
-            if (await target.readManifest(link.instanceId).catch((): null => null)) {
+            const existing = await target.readManifest(link.instanceId).catch(e => {
+                if (e instanceof RemoteStillSyncingError) { return true; } // something is there, just unreadable
+                throw e;
+            });
+            if (existing) {
                 throw new CustomError("That location already holds this instance: use Change folder instead", "sync-target-has-instance");
             }
             const oldManifest = await link.store.readManifest(link.instanceId);
@@ -562,7 +573,7 @@ export class InstanceSyncService {
     }
 
     public async setLaunchMode(version: BSVersion, mode: LaunchSyncMode): Promise<void> {
-        const link = await this.linked(version);
+        const link = await this.linked(version, false);
         this.deps.state.save({ ...link.state, launchMode: mode });
     }
 
@@ -595,7 +606,7 @@ export class InstanceSyncService {
      * a trailing "/" means a folder. Paths must stay inside the instance.
      */
     public async setExtraExcludes(version: BSVersion, excludes: string[]): Promise<void> {
-        const link = await this.linked(version);
+        const link = await this.linked(version, false);
         const cleaned = [...new Set(excludes.map(e => e.trim().replace(/\\/g, "/")).filter(Boolean))];
         const invalid = cleaned.filter(e => e.startsWith("/") || /^[a-zA-Z]:/.test(e) || e.split("/").some(seg => seg === ".." || seg === "."));
         if (invalid.length) {
@@ -606,7 +617,7 @@ export class InstanceSyncService {
 
     /** Point this PC at another copy of the same instance (e.g. the sync client's folder moved). */
     public async setStoreTarget(version: BSVersion, storeTarget: string): Promise<void> {
-        const link = await this.linked(version);
+        const link = await this.linked(version, false);
         await this.requireRemote(this.deps.createStore(storeTarget), link.instanceId);
         this.deps.state.save({ ...link.state, ...this.targetFields(storeTarget) });
     }
@@ -756,7 +767,7 @@ export class InstanceSyncService {
     public importZip(opts: { zipPath: string; mode: "new" | "update"; allowShared?: boolean }): Observable<Progression<ZipImportOutcome>> {
         return asProgress(async subscriber => this.withTempDir(async dir => {
             const { store, remote } = await this.openZip(opts.zipPath, dir);
-            const missing = await findNotReady(store, remote.instanceId, remote.files);
+            const missing = await findNotReady(store, remote.instanceId, remote.files, undefined, remote.revision);
             if (missing.length) {
                 throw new CustomError("The sync export is incomplete", "sync-invalid-zip", missing);
             }

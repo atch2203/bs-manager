@@ -10,7 +10,7 @@ import { SharedFoldersModal } from "renderer/components/modal/modal-types/instan
 import { SyncSetupModal, SyncSetupResult } from "renderer/components/modal/modal-types/instance-sync/sync-setup-modal.component";
 import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
-import type { LaunchSyncMode, SyncInfo, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
+import type { InstanceIndexEntry, LaunchSyncMode, SyncInfo, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
 import type { ConflictReport } from "main/services/instance-sync/conflict-report";
 import type { DriveAuthStatus } from "main/services/instance-sync/google-drive-auth.service";
 import { IpcService } from "./ipc.service";
@@ -97,33 +97,14 @@ export class InstanceSyncService {
 
     private async handleError(version: BSVersion, error: unknown): Promise<void> {
         const code = (error as CustomError)?.code;
+        if (code === "sync-drive-auth-cancelled" || this.explain(error)) {
+            return;
+        }
         switch (code) {
             case "sync-conflict":
             case "sync-local-changes":
                 return this.resolveConflictFlow(version);
-            case "sync-linked-content":
-            case "sync-duplicate-link":
-            case "sync-upstream-unreachable":
-            case "sync-incompatible-names":
-            case "sync-invalid-manifest":
-            case "sync-store-unavailable":
-            case "sync-remote-missing":
-            case "sync-unsupported-version":
-            case "sync-not-linked":
-            case "sync-invalid-exclude":
-            case "sync-invalid-zip":
-            case "sync-zip-game-mismatch":
-            case "sync-drive-auth":
-            case "sync-drive-auth-timeout":
-            case "sync-drive-not-configured":
-            case "sync-drive-account-mismatch":
-            case "sync-drive-client-mismatch":
-            case "sync-target-has-instance":
-            case "sync-drive-error":
-            case "sync-invalid-target":
-                logRenderError("Instance sync refused", error);
-                this.notifications.notifyWarning({ title: `${NOTIF}.${code}.title`, desc: `${NOTIF}.${code}.msg` });
-                return;
+
             case "sync-remote-still-syncing":
                 this.notifications.notifyInfo({ title: `${NOTIF}.still-syncing.title`, desc: `${NOTIF}.still-syncing.msg` });
                 return;
@@ -174,7 +155,15 @@ export class InstanceSyncService {
     }
 
     /** Mode and status for the launch hooks; null when this version does not sync around launches. */
-    private async launchContext(version: BSVersion): Promise<{ mode: LaunchSyncMode; status: SyncStatus } | null> {
+    private launchContext(version: BSVersion): Promise<{ mode: LaunchSyncMode; status: SyncStatus } | null> {
+        let timer: ReturnType<typeof setTimeout>;
+        const timeout = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error("Sync check timed out")), InstanceSyncService.LAUNCH_CHECK_TIMEOUT_MS);
+        });
+        return Promise.race([this.readLaunchContext(version), timeout]).finally(() => clearTimeout(timer));
+    }
+
+    private async readLaunchContext(version: BSVersion): Promise<{ mode: LaunchSyncMode; status: SyncStatus } | null> {
         const mode = await lastValueFrom(this.ipc.sendV2("sync-get-launch-mode", version));
         if (!mode || mode === "off") {
             return null;
@@ -192,7 +181,9 @@ export class InstanceSyncService {
             context = await this.launchContext(version);
         } catch (e) {
             logRenderError("Sync check before launch failed", e);
-            this.notifications.notifyWarning({ title: `${NOTIF}.launch-check-failed.title`, desc: `${NOTIF}.launch-check-failed.msg` });
+            if (!this.explain(e)) {
+                this.notifications.notifyWarning({ title: `${NOTIF}.launch-check-failed.title`, desc: `${NOTIF}.launch-check-failed.msg` });
+            }
             return go();
         }
         if (!context) {
@@ -247,7 +238,9 @@ export class InstanceSyncService {
             context = await this.launchContext(version);
         } catch (e) {
             logRenderError("Sync check after exit failed", e);
-            this.notifications.notifyWarning({ title: `${NOTIF}.launch-check-failed.title`, desc: `${NOTIF}.launch-check-failed.msg` });
+            if (!this.explain(e)) {
+                this.notifications.notifyWarning({ title: `${NOTIF}.launch-check-failed.title`, desc: `${NOTIF}.launch-check-failed.msg` });
+            }
             return;
         }
         if (!context) {
@@ -289,8 +282,35 @@ export class InstanceSyncService {
     }
 
     /** Human label for a sync target: "Google Drive" or the folder path. */
-    public static targetLabel(storeTarget: string): string {
-        return storeTarget?.startsWith("gdrive://") ? "Google Drive" : storeTarget;
+    public static targetLabel(storeTarget: string, driveEmail?: string): string {
+        if (!storeTarget?.startsWith("gdrive://")) { return storeTarget; }
+        return driveEmail ? `Google Drive (${driveEmail})` : "Google Drive";
+    }
+
+    /** A sync check before launch never waits longer than this; the game launches anyway. */
+    private static LAUNCH_CHECK_TIMEOUT_MS = 20_000;
+
+    /** Error codes with their own explanation (shown as warnings, everywhere including launch). */
+    private static readonly EXPLAINED_CODES = new Set([
+        "sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest",
+        "sync-store-unavailable", "sync-remote-missing", "sync-unsupported-version", "sync-not-linked", "sync-invalid-exclude",
+        "sync-invalid-zip", "sync-zip-game-mismatch", "sync-drive-auth", "sync-drive-auth-timeout", "sync-drive-not-configured",
+        "sync-drive-account-mismatch", "sync-drive-client-mismatch", "sync-target-has-instance", "sync-drive-error", "sync-invalid-target",
+        "sync-drive-unavailable", "sync-drive-bad-client", "sync-drive-api-disabled", "sync-drive-scope", "sync-drive-quota", "sync-drive-rate-limit",
+    ]);
+
+    private explain(error: unknown): boolean {
+        const e = error as CustomError;
+        if (!InstanceSyncService.EXPLAINED_CODES.has(e?.code)) {
+            return false;
+        }
+        logRenderError("Instance sync refused", error);
+        const signedInAs = (e.data as { signedInAs?: string } | undefined)?.signedInAs;
+        const desc = e.code === "sync-drive-account-mismatch" && signedInAs
+            ? `This instance is in another Google account's Drive; you are signed in as ${signedInAs}. Sign in with the account that owns it.`
+            : `${NOTIF}.${e.code}.msg`;
+        this.notifications.notifyWarning({ title: `${NOTIF}.${e.code}.title`, desc });
+        return true;
     }
 
     // === Google Drive === //
@@ -316,6 +336,20 @@ export class InstanceSyncService {
         } catch (e) {
             await this.handleError(null, e);
             return null;
+        }
+    }
+
+    public driveCancelSignIn(): Promise<void> {
+        return lastValueFrom(this.ipc.sendV2("drive-cancel-sign-in"), { defaultValue: undefined });
+    }
+
+    /** Instances at a sync location; errors are explained and give an empty list. */
+    public async listInstances(storeTarget: string): Promise<InstanceIndexEntry[]> {
+        try {
+            return await lastValueFrom(this.ipc.sendV2("sync-list-remote-instances", { storeTarget }));
+        } catch (e) {
+            await this.handleError(null, e);
+            return [];
         }
     }
 

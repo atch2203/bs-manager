@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { createReadStream, createWriteStream } from "fs";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
@@ -7,7 +8,11 @@ import type { OAuth2Client } from "google-auth-library";
 import { DriveApi, DriveFile } from "./drive-api";
 
 const FOLDER_MIME = "application/vnd.google-apps.folder";
-const FILE_FIELDS = "id,name,mimeType,size,sha256Checksum,modifiedTime";
+const FILE_FIELDS = "id,name,mimeType,size,sha256Checksum,modifiedTime,appProperties";
+/** sha256 written by BS Manager with the content (Drive may fill sha256Checksum later). */
+const SHA_PROPERTY = "bsmSha256";
+/** Metadata requests must not hang a launch on a stalled connection. Uploads/downloads have no limit. */
+const METADATA_TIMEOUT_MS = 30_000;
 const ROOT_FOLDER_NAME = "BS Manager Sync";
 const ROOT_TAG = { key: "bsmSyncRoot", value: "1" };
 
@@ -16,15 +21,22 @@ export function escapeDriveQueryValue(value: string): string {
     return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
-function toDriveFile(f: DriveV3.Schema$File): DriveFile {
+export function toDriveFile(f: DriveV3.Schema$File): DriveFile {
     return {
         id: f.id,
         name: f.name,
         isFolder: f.mimeType === FOLDER_MIME,
         size: f.size != null ? Number(f.size) : undefined,
-        sha256: f.sha256Checksum ?? undefined,
+        sha256: f.appProperties?.[SHA_PROPERTY] ?? f.sha256Checksum ?? undefined,
         modifiedTime: f.modifiedTime,
     };
+}
+
+function sha256OfFile(p: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const hash = crypto.createHash("sha256");
+        createReadStream(p).on("data", d => hash.update(d)).on("error", reject).on("end", () => resolve(hash.digest("hex")));
+    });
 }
 
 /** DriveApi over @googleapis/drive. Deleting moves to Drive's trash (recoverable for 30 days). */
@@ -39,7 +51,7 @@ export class GoogleDriveApi implements DriveApi {
         const files: DriveFile[] = [];
         let pageToken: string | undefined;
         do {
-            const res = await this.api.files.list({ q, orderBy, pageToken, pageSize: 1000, spaces: "drive", fields: `nextPageToken,files(${FILE_FIELDS})` });
+            const res = await this.api.files.list({ q, orderBy, pageToken, pageSize: 1000, spaces: "drive", fields: `nextPageToken,files(${FILE_FIELDS})` }, { timeout: METADATA_TIMEOUT_MS });
             files.push(...(res.data.files ?? []).map(toDriveFile));
             pageToken = res.data.nextPageToken ?? undefined;
         } while (pageToken);
@@ -54,27 +66,28 @@ export class GoogleDriveApi implements DriveApi {
         return this.list(`'${escapeDriveQueryValue(parentId)}' in parents and trashed = false`);
     }
 
-    public async createFolder(parentId: string, name: string): Promise<string> {
-        const res = await this.api.files.create({ requestBody: { name, mimeType: FOLDER_MIME, parents: [parentId] }, fields: "id" });
-        return res.data.id;
+    public async createFolder(parentId: string, name: string): Promise<DriveFile> {
+        const res = await this.api.files.create({ requestBody: { name, mimeType: FOLDER_MIME, parents: [parentId] }, fields: FILE_FIELDS }, { timeout: METADATA_TIMEOUT_MS });
+        return toDriveFile(res.data);
     }
 
-    private async put(parentId: string, name: string, body: Readable | string, existingId?: string): Promise<string> {
-        const media = { body };
+    private async put(parentId: string, name: string, body: () => Readable, sha256: string, existingId?: string): Promise<DriveFile> {
+        const appProperties = { [SHA_PROPERTY]: sha256 };
         if (existingId) {
-            const res = await this.api.files.update({ fileId: existingId, media, fields: "id" });
-            return res.data.id;
+            const res = await this.api.files.update({ fileId: existingId, requestBody: { appProperties }, media: { body: body() }, fields: FILE_FIELDS });
+            return toDriveFile(res.data);
         }
-        const res = await this.api.files.create({ requestBody: { name, parents: [parentId] }, media, fields: "id" });
-        return res.data.id;
+        const res = await this.api.files.create({ requestBody: { name, parents: [parentId], appProperties }, media: { body: body() }, fields: FILE_FIELDS });
+        return toDriveFile(res.data);
     }
 
-    public upload(parentId: string, name: string, sourcePath: string, existingId?: string): Promise<string> {
-        return this.put(parentId, name, createReadStream(sourcePath), existingId);
+    public async upload(parentId: string, name: string, sourcePath: string, existingId?: string): Promise<DriveFile> {
+        return this.put(parentId, name, () => createReadStream(sourcePath), await sha256OfFile(sourcePath), existingId);
     }
 
-    public uploadText(parentId: string, name: string, text: string, existingId?: string): Promise<string> {
-        return this.put(parentId, name, Readable.from([text]), existingId);
+    public uploadText(parentId: string, name: string, text: string, existingId?: string): Promise<DriveFile> {
+        const sha256 = crypto.createHash("sha256").update(text).digest("hex");
+        return this.put(parentId, name, () => Readable.from([text]), sha256, existingId);
     }
 
     public async downloadTo(id: string, destPath: string): Promise<void> {
@@ -83,16 +96,16 @@ export class GoogleDriveApi implements DriveApi {
     }
 
     public async downloadText(id: string): Promise<string> {
-        const res = await this.api.files.get({ fileId: id, alt: "media" }, { responseType: "text" });
+        const res = await this.api.files.get({ fileId: id, alt: "media" }, { responseType: "text", timeout: METADATA_TIMEOUT_MS });
         return typeof res.data === "string" ? res.data : JSON.stringify(res.data);
     }
 
     public async move(id: string, fromParentId: string, toParentId: string): Promise<void> {
-        await this.api.files.update({ fileId: id, addParents: toParentId, removeParents: fromParentId, fields: "id" });
+        await this.api.files.update({ fileId: id, addParents: toParentId, removeParents: fromParentId, fields: "id" }, { timeout: METADATA_TIMEOUT_MS });
     }
 
     public async remove(id: string): Promise<void> {
-        await this.api.files.update({ fileId: id, requestBody: { trashed: true }, fields: "id" });
+        await this.api.files.update({ fileId: id, requestBody: { trashed: true }, fields: "id" }, { timeout: METADATA_TIMEOUT_MS });
     }
 
     /** The "BS Manager Sync" folder this OAuth client created in My Drive (created if missing). */
@@ -110,7 +123,7 @@ export class GoogleDriveApi implements DriveApi {
 
     /** Stable id + email of the signed-in Google account. */
     public async about(): Promise<{ accountId: string; email: string }> {
-        const res = await this.api.about.get({ fields: "user(permissionId,emailAddress)" });
+        const res = await this.api.about.get({ fields: "user(permissionId,emailAddress)" }, { timeout: METADATA_TIMEOUT_MS });
         return { accountId: res.data.user.permissionId, email: res.data.user.emailAddress };
     }
 }

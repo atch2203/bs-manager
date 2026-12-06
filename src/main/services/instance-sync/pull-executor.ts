@@ -47,10 +47,10 @@ export interface PullArgs {
 }
 
 /** Paths whose remote copy is missing or does not match the manifest yet. */
-export async function findNotReady(store: SyncStore, instanceId: string, files: Record<string, ManifestFileEntry>, paths: string[] = Object.keys(files)): Promise<string[]> {
+export async function findNotReady(store: SyncStore, instanceId: string, files: Record<string, ManifestFileEntry>, paths?: string[], revision?: string): Promise<string[]> {
     const notReady: string[] = [];
-    for (const p of paths) {
-        if (!(await store.hasFile(instanceId, p, files[p]))) {
+    for (const p of paths ?? Object.keys(files)) {
+        if (!(await store.hasFile(instanceId, p, files[p], revision))) {
             notReady.push(p);
         }
     }
@@ -168,7 +168,7 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
             validateRemoteManifest(remote, args.platform);
             const plan = diffForPull(args.local, remote);
 
-            const notReady = await findNotReady(store, id, remote.files, plan.writeFiles);
+            const notReady = await findNotReady(store, id, remote.files, plan.writeFiles, remote.revision);
             if (notReady.length) {
                 throw new RemoteStillSyncingError(notReady);
             }
@@ -206,7 +206,7 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
                 }
                 for (const p of plan.writeFiles) {
                     await backup.track(p);
-                    await store.readFileTo(id, p, abs(p));
+                    await store.readFileTo(id, p, abs(p), { expected: remote.files[p], revision: remote.revision });
                     tick();
                 }
 

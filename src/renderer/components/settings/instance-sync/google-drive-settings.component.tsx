@@ -15,6 +15,7 @@ export function GoogleDriveSettings() {
     const [clientId, setClientId] = useState("");
     const [clientSecret, setClientSecret] = useState("");
     const [busy, setBusy] = useState(false);
+    const [signingIn, setSigningIn] = useState(false);
 
     useEffect(() => {
         instanceSync.driveStatus().then(s => {
@@ -48,6 +49,9 @@ export function GoogleDriveSettings() {
             <input id="drive-client-id" className={inputClass} value={clientId} onChange={e => setClientId(e.target.value)} placeholder="1234-abc.apps.googleusercontent.com" />
             <label htmlFor="drive-client-secret" className="text-sm font-bold">{t("pages.settings.instance-sync-drive.client-secret")}</label>
             <input id="drive-client-secret" type="password" className={inputClass} value={clientSecret} onChange={e => setClientSecret(e.target.value)} placeholder={status?.configured ? "••••••••" : ""} />
+            {!!status?.clientId && clientId.trim() !== status.clientId && (
+                <p className="text-sm text-yellow-600 dark:text-yellow-400">{t("pages.settings.instance-sync-drive.client-change-warning")}</p>
+            )}
             <BsmButton typeColor="secondary" className="rounded-md px-3 py-1 self-start" withBar={false} disabled={busy || !clientId.trim() || !clientSecret.trim()} text="pages.settings.instance-sync-drive.save-client" onClick={() => act(() => instanceSync.driveSetClient(clientId, clientSecret))} />
 
             <p className="text-sm mt-2">
@@ -57,7 +61,14 @@ export function GoogleDriveSettings() {
             </p>
             {status?.insecureStorage && <p className="text-sm text-yellow-600 dark:text-yellow-400">{t("pages.settings.instance-sync-drive.insecure-storage")}</p>}
             <div className="flex gap-2">
-                {!status?.signedIn && <BsmButton typeColor="primary" className="rounded-md px-3 py-1" withBar={false} disabled={busy || !status?.configured} text="pages.settings.instance-sync-drive.sign-in" onClick={() => act(() => instanceSync.driveSignIn())} />}
+                {!status?.signedIn && (
+                    <BsmButton typeColor="primary" className="rounded-md px-3 py-1" withBar={false} disabled={busy || !status?.configured} text="pages.settings.instance-sync-drive.sign-in" onClick={async () => {
+                        setSigningIn(true);
+                        await act(() => instanceSync.driveSignIn());
+                        setSigningIn(false);
+                    }} />
+                )}
+                {signingIn && <BsmButton typeColor="cancel" className="rounded-md px-3 py-1" withBar={false} text="pages.settings.instance-sync-drive.cancel-sign-in" onClick={() => instanceSync.driveCancelSignIn()} />}
                 {status?.signedIn && <BsmButton typeColor="cancel" className="rounded-md px-3 py-1" withBar={false} disabled={busy} text="pages.settings.instance-sync-drive.sign-out" onClick={() => act(() => instanceSync.driveSignOut())} />}
             </div>
         </div>

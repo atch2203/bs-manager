@@ -19,9 +19,45 @@ const CONFLICT_COPIES = "conflict-copies";
 export class GoogleDriveSyncStore implements SyncStore {
     /** Folder path (relative to root, "/"-joined) -> folder id. */
     private readonly folderIds = new Map<string, string>();
+    /**
+     * Folder id -> its children, listed once per store (a store lives for one sync operation).
+     * Kept up to date by this store's own writes, moves and removals, so lookups cost one listing per folder.
+     */
+    private readonly listings = new Map<string, Promise<DriveFile[]>>();
 
     constructor(private readonly drive: DriveApi, private readonly rootId: string) {
         this.folderIds.set("", rootId);
+    }
+
+    private children(folderId: string): Promise<DriveFile[]> {
+        let listing = this.listings.get(folderId);
+        if (!listing) {
+            listing = this.drive.listChildren(folderId);
+            this.listings.set(folderId, listing);
+            listing.catch(() => this.listings.delete(folderId));
+        }
+        return listing;
+    }
+
+    /** Children named `name`, newest first (Drive allows duplicate names). */
+    private async named(folderId: string, name: string, folders: boolean): Promise<DriveFile[]> {
+        return (await this.children(folderId))
+            .filter(f => f.name === name && f.isFolder === folders)
+            .sort((a, b) => Date.parse(b.modifiedTime) - Date.parse(a.modifiedTime));
+    }
+
+    private async remember(folderId: string, file: DriveFile): Promise<void> {
+        const listing = this.listings.get(folderId);
+        if (!listing) { return; }
+        const files = (await listing).filter(f => f.id !== file.id);
+        files.push(file);
+        this.listings.set(folderId, Promise.resolve(files));
+    }
+
+    private async forget(folderId: string, fileId: string): Promise<void> {
+        const listing = this.listings.get(folderId);
+        if (!listing) { return; }
+        this.listings.set(folderId, Promise.resolve((await listing).filter(f => f.id !== fileId)));
     }
 
     /** Folder id for `segments` under the root; created when `create`, else null when missing. */
@@ -31,11 +67,14 @@ export class GoogleDriveSyncStore implements SyncStore {
             const key = segments.slice(0, i + 1).join("/");
             let id = this.folderIds.get(key);
             if (!id) {
-                const [existing] = (await this.drive.findChildren(parent, segments[i])).filter(f => f.isFolder);
+                const [existing] = await this.named(parent, segments[i], true);
                 id = existing?.id;
                 if (!id) {
                     if (!create) { return null; }
-                    id = await this.drive.createFolder(parent, segments[i]);
+                    const created = await this.drive.createFolder(parent, segments[i]);
+                    await this.remember(parent, created);
+                    this.listings.set(created.id, Promise.resolve([]));
+                    id = created.id;
                 }
                 this.folderIds.set(key, id);
             }
@@ -48,8 +87,14 @@ export class GoogleDriveSyncStore implements SyncStore {
     private async file(segments: string[], name: string): Promise<{ folderId: string | null; file: DriveFile | null }> {
         const folderId = await this.folder(segments, false);
         if (!folderId) { return { folderId, file: null }; }
-        const [file] = (await this.drive.findChildren(folderId, name)).filter(f => !f.isFolder);
+        const [file] = await this.named(folderId, name, false);
         return { folderId, file: file ?? null };
+    }
+
+    private async put(segments: string[], name: string, upload: (folderId: string, existingId?: string) => Promise<DriveFile>): Promise<void> {
+        const folderId = await this.folder(segments, true);
+        const [existing] = await this.named(folderId, name, false);
+        await this.remember(folderId, await upload(folderId, existing?.id));
     }
 
     private splitPath(instanceId: string, base: string[], manifestPath: string): { dir: string[]; name: string } {
@@ -68,10 +113,8 @@ export class GoogleDriveSyncStore implements SyncStore {
         }
     }
 
-    private async writeJson(segments: string[], name: string, data: unknown): Promise<void> {
-        const folderId = await this.folder(segments, true);
-        const [existing] = (await this.drive.findChildren(folderId, name)).filter(f => !f.isFolder);
-        await this.drive.uploadText(folderId, name, JSON.stringify(data, null, 2), existing?.id);
+    private writeJson(segments: string[], name: string, data: unknown): Promise<void> {
+        return this.put(segments, name, (folderId, existingId) => this.drive.uploadText(folderId, name, JSON.stringify(data, null, 2), existingId));
     }
 
     public async readIndex(): Promise<InstanceIndex> {
@@ -96,33 +139,51 @@ export class GoogleDriveSyncStore implements SyncStore {
         return this.writeJson([manifest.instanceId], MANIFEST_FILE, manifest);
     }
 
-    public async readFileTo(instanceId: string, manifestPath: string, destAbsPath: string): Promise<void> {
-        const { dir, name } = this.splitPath(instanceId, ["files"], manifestPath);
-        const { file } = await this.file(dir, name);
-        if (!file) {
+    /** The copy matching `expected`: files/<path>, else history/<revision>/<path> (null when neither). */
+    private async locate(instanceId: string, manifestPath: string, expected: ManifestFileEntry, revision?: string): Promise<DriveFile | null> {
+        const matches = (f: DriveFile | null) => !!f && f.size === expected.size && f.sha256 === expected.sha256;
+        const primary = this.splitPath(instanceId, ["files"], manifestPath);
+        const { file } = await this.file(primary.dir, primary.name);
+        if (matches(file)) { return file; }
+        if (revision) {
+            const archived = this.splitPath(instanceId, ["history", revision], manifestPath);
+            const { file: old } = await this.file(archived.dir, archived.name);
+            if (matches(old)) { return old; }
+        }
+        return null;
+    }
+
+    public async readFileTo(instanceId: string, manifestPath: string, destAbsPath: string, opts?: { expected: ManifestFileEntry; revision: string }): Promise<void> {
+        let source: DriveFile | null;
+        if (opts) {
+            source = await this.locate(instanceId, manifestPath, opts.expected, opts.revision);
+        } else {
+            const { dir, name } = this.splitPath(instanceId, ["files"], manifestPath);
+            source = (await this.file(dir, name)).file;
+        }
+        if (!source) {
             throw new RemoteStillSyncingError([manifestPath]);
         }
         await mkdir(path.dirname(destAbsPath), { recursive: true });
-        await this.drive.downloadTo(file.id, destAbsPath);
+        await this.drive.downloadTo(source.id, destAbsPath);
     }
 
-    public async writeFile(instanceId: string, manifestPath: string, sourceAbsPath: string): Promise<void> {
+    public writeFile(instanceId: string, manifestPath: string, sourceAbsPath: string): Promise<void> {
         const { dir, name } = this.splitPath(instanceId, ["files"], manifestPath);
-        const folderId = await this.folder(dir, true);
-        const [existing] = (await this.drive.findChildren(folderId, name)).filter(f => !f.isFolder);
-        await this.drive.upload(folderId, name, sourceAbsPath, existing?.id);
+        return this.put(dir, name, (folderId, existingId) => this.drive.upload(folderId, name, sourceAbsPath, existingId));
     }
 
-    public async hasFile(instanceId: string, manifestPath: string, expected: ManifestFileEntry): Promise<boolean> {
-        const { dir, name } = this.splitPath(instanceId, ["files"], manifestPath);
-        const { file } = await this.file(dir, name);
-        return !!file && file.size === expected.size && file.sha256 === expected.sha256;
+    public async hasFile(instanceId: string, manifestPath: string, expected: ManifestFileEntry, revision?: string): Promise<boolean> {
+        return !!(await this.locate(instanceId, manifestPath, expected, revision));
     }
 
     public async removeFile(instanceId: string, manifestPath: string): Promise<void> {
         const { dir, name } = this.splitPath(instanceId, ["files"], manifestPath);
-        const { file } = await this.file(dir, name);
-        if (file) { await this.drive.remove(file.id); }
+        const { folderId, file } = await this.file(dir, name);
+        if (file) {
+            await this.drive.remove(file.id);
+            await this.forget(folderId, file.id);
+        }
     }
 
     public async archiveToHistory(instanceId: string, revision: string, paths: string[], manifest: SyncManifest): Promise<void> {
@@ -131,7 +192,10 @@ export class GoogleDriveSyncStore implements SyncStore {
             const { folderId, file } = await this.file(from.dir, from.name);
             if (!file) { continue; }
             const to = this.splitPath(instanceId, ["history", revision], manifestPath);
-            await this.drive.move(file.id, folderId, await this.folder(to.dir, true));
+            const destId = await this.folder(to.dir, true);
+            await this.drive.move(file.id, folderId, destId);
+            await this.forget(folderId, file.id);
+            await this.remember(destId, file);
         }
         await this.writeJson([instanceId, "history", revision], MANIFEST_FILE, manifest);
     }
@@ -155,13 +219,14 @@ export class GoogleDriveSyncStore implements SyncStore {
     public async ensureReadme(instanceId: string): Promise<void> {
         const { file } = await this.file([instanceId], README_FILE);
         if (file) { return; }
-        await this.drive.uploadText(await this.folder([instanceId], true), README_FILE, SYNC_README);
+        await this.put([instanceId], README_FILE, folderId => this.drive.uploadText(folderId, README_FILE, SYNC_README));
     }
 
     /** Older duplicates of a JSON file in a folder (the newest one is the real file). */
     private async duplicates(segments: string[], name: string): Promise<{ folderId: string; copies: DriveFile[] }> {
         const folderId = await this.folder(segments, false);
         if (!folderId) { return { folderId, copies: [] }; }
+        // Fresh listing: duplicates come from other PCs, not from this store's own writes
         const files = (await this.drive.findChildren(folderId, name)).filter(f => !f.isFolder);
         return { folderId, copies: files.slice(1) };
     }
@@ -183,6 +248,7 @@ export class GoogleDriveSyncStore implements SyncStore {
             const dest = await this.folder([instanceId, "history", CONFLICT_COPIES, stamp], true);
             for (const copy of copies) {
                 await this.drive.move(copy.id, folderId, dest);
+                await this.forget(folderId, copy.id);
             }
         }
     }

@@ -1,11 +1,9 @@
 import { useState } from "react";
-import { lastValueFrom } from "rxjs";
 import { BSVersion } from "shared/bs-version.interface";
 import type { InstanceIndexEntry } from "main/services/instance-sync/sync-manifest.model";
 import { BsmButton } from "renderer/components/shared/bsm-button.component";
 import { useService } from "renderer/hooks/use-service.hook";
 import { useTranslation } from "renderer/hooks/use-translation.hook";
-import { IpcService } from "renderer/services/ipc.service";
 import { InstanceSyncService } from "renderer/services/instance-sync.service";
 import { ModalComponent, ModalExitCode } from "renderer/services/modale.service";
 
@@ -17,7 +15,6 @@ export type SyncSetupResult =
 /** With a version: create, link or download. Without one (join from the versions list): download only. */
 export const SyncSetupModal: ModalComponent<SyncSetupResult, BSVersion | null> = ({ resolver, options: { data: version } }) => {
     const t = useTranslation();
-    const ipc = useService(IpcService);
     const instanceSync = useService(InstanceSyncService);
 
     const [storeTarget, setStoreTarget] = useState("");
@@ -30,7 +27,7 @@ export const SyncSetupModal: ModalComponent<SyncSetupResult, BSVersion | null> =
             return;
         }
         setStoreTarget(target);
-        setInstances(await lastValueFrom(ipc.sendV2("sync-list-remote-instances", { storeTarget: target })).catch((): InstanceIndexEntry[] => []));
+        setInstances(await instanceSync.listInstances(target));
     };
 
     const done = (result: SyncSetupResult) => resolver({ exitCode: ModalExitCode.COMPLETED, data: result });

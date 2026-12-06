@@ -24,10 +24,15 @@ describe("mapDriveError", () => {
     it.each([
         [{ response: { status: 401 } }, "sync-drive-auth"],
         [{ message: "invalid_grant" }, "sync-drive-auth"],
-        [{ code: "ENOTFOUND" }, "sync-store-unavailable"],
-        [{ code: "ECONNRESET" }, "sync-store-unavailable"],
-        [{ response: { status: 503 } }, "sync-store-unavailable"],
+        [{ code: "ENOTFOUND" }, "sync-drive-unavailable"],
+        [{ code: "ECONNRESET" }, "sync-drive-unavailable"],
+        [{ code: "ETIMEDOUT" }, "sync-drive-unavailable"],
+        [{ response: { status: 503 } }, "sync-drive-unavailable"],
         [{ response: { status: 404 } }, "sync-store-unavailable"],
+        [{ message: "unauthorized_client" }, "sync-drive-bad-client"],
+        [{ response: { status: 403, data: { error: { errors: [{ reason: "storageQuotaExceeded" }] } } } }, "sync-drive-quota"],
+        [{ response: { status: 403, data: { error: { errors: [{ reason: "accessNotConfigured" }] } } } }, "sync-drive-api-disabled"],
+        [{ response: { status: 429 } }, "sync-drive-rate-limit"],
     ])("maps %o to %s", (error, code) => {
         expect(mapDriveError(error)).toMatchObject({ code });
     });

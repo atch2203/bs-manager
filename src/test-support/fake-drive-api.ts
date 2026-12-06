@@ -14,6 +14,7 @@ export class FakeDriveApi implements DriveApi {
 
     constructor() {
         this.rootId = this.add("root", "BS Manager Sync", true).id;
+        this.failUploads = 0;
     }
 
     private add(parent: string, name: string, isFolder: boolean, content?: Buffer): Node {
@@ -48,26 +49,29 @@ export class FakeDriveApi implements DriveApi {
         this.calls.push("listChildren");
         return this.childrenOf(parentId).map(n => this.toFile(n));
     }
-    public async createFolder(parentId: string, name: string): Promise<string> {
+    public async createFolder(parentId: string, name: string): Promise<DriveFile> {
         this.calls.push("createFolder");
-        return this.add(parentId, name, true).id;
+        return this.toFile(this.add(parentId, name, true));
     }
-    public async upload(parentId: string, name: string, sourcePath: string, existingId?: string): Promise<string> {
+    public async upload(parentId: string, name: string, sourcePath: string, existingId?: string): Promise<DriveFile> {
         this.calls.push("upload");
+        if (this.failUploads > 0) { this.failUploads--; throw new Error("upload failed"); }
         return this.write(parentId, name, await readFile(sourcePath), existingId);
     }
-    public async uploadText(parentId: string, name: string, text: string, existingId?: string): Promise<string> {
+    public async uploadText(parentId: string, name: string, text: string, existingId?: string): Promise<DriveFile> {
         this.calls.push("uploadText");
         return this.write(parentId, name, Buffer.from(text), existingId);
     }
-    private write(parentId: string, name: string, content: Buffer, existingId?: string): string {
+    /** Test helper: make the next N uploads fail. */
+    public failUploads = 0;
+    private write(parentId: string, name: string, content: Buffer, existingId?: string): DriveFile {
         const existing = existingId ? this.nodes.get(existingId) : undefined;
         if (existing) {
             existing.content = content;
             existing.modified = ++this.clock;
-            return existing.id;
+            return this.toFile(existing);
         }
-        return this.add(parentId, name, false, content).id;
+        return this.toFile(this.add(parentId, name, false, content));
     }
     public async downloadTo(id: string, destPath: string): Promise<void> {
         this.calls.push("downloadTo");

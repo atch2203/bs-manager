@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { LaunchSyncMode, SyncInfo } from "main/services/instance-sync/sync-manifest.model";
 import { DEFAULT_SYNC_EXCLUDES } from "main/services/instance-sync/sync-scope";
 import { BsmButton } from "renderer/components/shared/bsm-button.component";
@@ -25,6 +25,11 @@ export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> =
     const [mode, setMode] = useState<LaunchSyncMode>(data.launchMode ?? "ask");
     const [storeTarget, setStoreTarget] = useState(data.storeTarget);
     const [move, setMove] = useState(false);
+    const [driveEmail, setDriveEmail] = useState<string>();
+
+    useEffect(() => {
+        instanceSync.driveStatus().then(s => setDriveEmail(s.email)).catch(() => undefined);
+    }, []);
     const [excludesText, setExcludesText] = useState((data.extraExcludes ?? []).join("\n"));
     const extraExcludes = excludesText.split("\n").map(line => line.trim()).filter(Boolean);
 
@@ -52,7 +57,7 @@ export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> =
 
             <p className="mt-3 font-bold">{t("modals.instance-sync.settings.folder")}</p>
             <div className="flex gap-2 items-center mt-1">
-                <span className="grow truncate rounded-md bg-light-main-color-1 dark:bg-main-color-1 px-2 py-1 text-sm" title={storeTarget}>{InstanceSyncService.targetLabel(storeTarget)}</span>
+                <span className="grow truncate rounded-md bg-light-main-color-1 dark:bg-main-color-1 px-2 py-1 text-sm">{InstanceSyncService.targetLabel(storeTarget, driveEmail)}</span>
             </div>
             <div className="flex gap-2 mt-1">
                 <BsmButton typeColor="secondary" className="rounded-md px-3 py-1" withBar={false} text="modals.instance-sync.settings.change-folder" onClick={() => change("folder")} />

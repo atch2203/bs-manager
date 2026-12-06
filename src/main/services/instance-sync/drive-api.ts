@@ -17,10 +17,10 @@ export interface DriveApi {
     /** All children of `parentId` named `name`, newest first (Drive allows duplicate names). */
     findChildren(parentId: string, name: string): Promise<DriveFile[]>;
     listChildren(parentId: string): Promise<DriveFile[]>;
-    createFolder(parentId: string, name: string): Promise<string>;
-    /** Create, or replace the content of `existingId`. Returns the file id. */
-    upload(parentId: string, name: string, sourcePath: string, existingId?: string): Promise<string>;
-    uploadText(parentId: string, name: string, text: string, existingId?: string): Promise<string>;
+    createFolder(parentId: string, name: string): Promise<DriveFile>;
+    /** Create, or replace the content of `existingId`. Returns the stored file (with its sha256). */
+    upload(parentId: string, name: string, sourcePath: string, existingId?: string): Promise<DriveFile>;
+    uploadText(parentId: string, name: string, text: string, existingId?: string): Promise<DriveFile>;
     downloadTo(id: string, destPath: string): Promise<void>;
     downloadText(id: string): Promise<string>;
     move(id: string, fromParentId: string, toParentId: string): Promise<void>;

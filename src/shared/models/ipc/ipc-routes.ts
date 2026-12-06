@@ -197,6 +197,7 @@ export interface IpcChannelMapping {
     "drive-get-status": { request: void, response: DriveAuthStatus };
     "drive-set-client": { request: { clientId: string; clientSecret: string }, response: DriveAuthStatus };
     "drive-sign-in": { request: void, response: DriveAuthStatus };
+    "drive-cancel-sign-in": { request: void, response: void };
     "drive-sign-out": { request: void, response: DriveAuthStatus };
     "drive-root-target": { request: void, response: string };
     "sync-export-zip": { request: { version: BSVersion; outPath: string }, response: Progression<string> };

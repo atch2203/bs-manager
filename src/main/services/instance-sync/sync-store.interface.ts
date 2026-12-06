@@ -15,12 +15,18 @@ export interface SyncStore {
     /** Must be atomic: readers never see a partially written manifest. */
     writeManifest(manifest: SyncManifest): Promise<void>;
 
-    /** Copy an uploaded file to a local absolute path. */
-    readFileTo(instanceId: string, path: string, destAbsPath: string): Promise<void>;
+    /**
+     * Copy an uploaded file to a local absolute path. With `opts`, the copy that matches `expected`
+     * is used: files/<path>, else history/<revision>/<path> (a push interrupted after archiving).
+     */
+    readFileTo(instanceId: string, path: string, destAbsPath: string, opts?: { expected: ManifestFileEntry; revision: string }): Promise<void>;
     /** Upload a local absolute path as an instance file. */
     writeFile(instanceId: string, path: string, sourceAbsPath: string): Promise<void>;
-    /** True only if the file exists remotely with the expected size and sha256. */
-    hasFile(instanceId: string, path: string, expected: ManifestFileEntry): Promise<boolean>;
+    /**
+     * True only if the file exists remotely with the expected size and sha256, in files/ or,
+     * when `revision` is given, in history/<revision>/ (where an interrupted push moved it).
+     */
+    hasFile(instanceId: string, path: string, expected: ManifestFileEntry, revision?: string): Promise<boolean>;
     removeFile(instanceId: string, path: string): Promise<void>;
 
     /** Move files to history/<revision>/ and store that revision's manifest there. */

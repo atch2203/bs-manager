@@ -1,4 +1,4 @@
-import { from, of, throwError } from "rxjs";
+import { from, Observable, of, throwError } from "rxjs";
 import { InstanceSyncService } from "renderer/services/instance-sync.service";
 import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
@@ -78,7 +78,7 @@ describe("renderer InstanceSyncService", () => {
         expect(modals.openModal).toHaveBeenCalledWith("SyncConflictModal", expect.objectContaining({ data: expect.objectContaining({ version }) }));
     });
 
-    it.each(["sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest", "sync-store-unavailable", "sync-remote-missing", "sync-unsupported-version", "sync-not-linked", "sync-zip-game-mismatch", "sync-drive-auth", "sync-drive-auth-timeout", "sync-drive-not-configured", "sync-drive-account-mismatch", "sync-drive-client-mismatch", "sync-target-has-instance", "sync-drive-error"])(
+    it.each(["sync-drive-unavailable", "sync-drive-bad-client", "sync-drive-api-disabled", "sync-drive-scope", "sync-drive-quota", "sync-drive-rate-limit", "sync-linked-content", "sync-duplicate-link", "sync-upstream-unreachable", "sync-incompatible-names", "sync-invalid-manifest", "sync-store-unavailable", "sync-remote-missing", "sync-unsupported-version", "sync-not-linked", "sync-zip-game-mismatch", "sync-drive-auth", "sync-drive-auth-timeout", "sync-drive-not-configured", "sync-drive-account-mismatch", "sync-drive-client-mismatch", "sync-target-has-instance", "sync-drive-error"])(
         "shows a specific message for %s", async code => {
             const sendV2 = jest.fn(() => throwError(() => new CustomError("x", code)));
             const { service, notifications } = createService(sendV2);
@@ -549,9 +549,40 @@ describe("renderer InstanceSyncService", () => {
             expect(sendV2).not.toHaveBeenCalledWith("sync-set-store-target", expect.anything());
         });
 
-        it("labels Drive targets", () => {
+        it("labels Drive targets, with the account when known", () => {
             expect(InstanceSyncService.targetLabel("gdrive://acc/root")).toBe("Google Drive");
-            expect(InstanceSyncService.targetLabel("/home/me/sync")).toBe("/home/me/sync");
+            expect(InstanceSyncService.targetLabel("gdrive://acc/root", "me@x")).toBe("Google Drive (me@x)");
+            expect(InstanceSyncService.targetLabel("/home/me/sync", "me@x")).toBe("/home/me/sync");
+        });
+
+        it("shows the specific Drive problem before launching anyway", async () => {
+            const sendV2 = jest.fn((channel: string) => {
+                if (channel === "sync-get-launch-mode") { return of("auto"); }
+                if (channel === "sync-get-status") { return throwError(() => new CustomError("x", "sync-drive-auth")); }
+                return of(null);
+            });
+            const { service, notifications } = createService(sendV2);
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+            expect(notifications.notifyWarning.mock.calls[0][0].title).toBe("notifications.instance-sync.sync-drive-auth.title");
+        });
+
+        it("names the signed-in account when the instance belongs to another one", async () => {
+            const sendV2 = jest.fn(() => throwError(() => new CustomError("x", "sync-drive-account-mismatch", { signedInAs: "me@x" })));
+            const { service, notifications } = createService(sendV2);
+
+            await service.push(version);
+
+            expect(notifications.notifyWarning.mock.calls[0][0].desc).toContain("me@x");
+        });
+
+        it("launches after a check that hangs (I2)", async () => {
+            const sendV2 = jest.fn((channel: string) => (channel === "sync-get-launch-mode" ? of("auto") : new Observable<never>(() => undefined)));
+            const { service, notifications } = createService(sendV2);
+            (InstanceSyncService as unknown as { LAUNCH_CHECK_TIMEOUT_MS: number }).LAUNCH_CHECK_TIMEOUT_MS = 20;
+
+            expect(await service.beforeLaunch(version)).toEqual({ launch: true, version });
+            expect(notifications.notifyWarning).toHaveBeenCalledTimes(1);
         });
     });
 });

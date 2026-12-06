@@ -1,4 +1,4 @@
-import { from } from "rxjs";
+import { from, of } from "rxjs";
 import { IpcService } from "../services/ipc.service";
 import { getDriveRootTarget, getGoogleDriveAuth, getInstanceSyncService } from "../services/instance-sync/instance-sync.wiring";
 
@@ -98,4 +98,9 @@ ipc.on("drive-sign-out", (_, reply) => {
 
 ipc.on("drive-root-target", (_, reply) => {
     reply(from(getDriveRootTarget()));
+});
+
+ipc.on("drive-cancel-sign-in", (_, reply) => {
+    getGoogleDriveAuth().cancelSignIn();
+    reply(of(undefined));
 });

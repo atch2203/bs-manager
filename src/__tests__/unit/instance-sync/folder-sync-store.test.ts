@@ -179,4 +179,16 @@ describe("FolderSyncStore", () => {
         const left = (await readdir(path.join(root, "id-1", "history"))).sort();
         expect(left).toEqual(["conflict-copies", ...Array.from({ length: 10 }, (_, i) => `r${i + 3}`)].sort());
     });
+
+    it("finds a file of the live revision in history after an interrupted push (C1)", async () => {
+        await store.writeFile("id-1", "UserData/cfg.json", await srcFile("v1", "v1"));
+        await store.archiveToHistory("id-1", "r1", ["UserData/cfg.json"], manifest("id-1"));
+        const expected = { sha256: sha256("v1"), size: 2 };
+
+        expect(await store.hasFile("id-1", "UserData/cfg.json", expected)).toBe(false);
+        expect(await store.hasFile("id-1", "UserData/cfg.json", expected, "r1")).toBe(true);
+        const dest = path.join(src, "out.json");
+        await store.readFileTo("id-1", "UserData/cfg.json", dest, { expected, revision: "r1" });
+        expect(await readFile(dest, "utf-8")).toBe("v1");
+    });
 });

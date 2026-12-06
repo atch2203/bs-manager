@@ -17,7 +17,7 @@ import { ModelSaberService } from "../thrid-party/model-saber/model-saber.servic
 import { createFetchableResolvers } from "./fetchable-resolvers";
 import { FolderSyncStore } from "./folder-sync-store";
 import { GoogleDriveApi } from "./drive-api.google";
-import { LazyDriveApi } from "./drive-api.lazy";
+import { LazyDriveApi, mapDriveError } from "./drive-api.lazy";
 import { createDriveTokenStore } from "./drive-token-store";
 import { GoogleDriveAuthService } from "./google-drive-auth.service";
 import { GoogleDriveSyncStore } from "./google-drive-sync-store";
@@ -79,7 +79,7 @@ export function getGoogleDriveAuth(): GoogleDriveAuthService {
 export async function getDriveRootTarget(): Promise<string> {
     const { client, accountId } = await getGoogleDriveAuth().getAuthorizedClient();
     const api = new GoogleDriveApi(client as OAuth2Client);
-    return driveTarget(accountId, await api.ensureRoot());
+    return driveTarget(accountId, await api.ensureRoot().catch(e => { throw mapDriveError(e); }));
 }
 
 function createSyncStore(storeTarget: string, folderHashCache: HashCache) {

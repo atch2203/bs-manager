@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import log from "electron-log";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
+import { mapDriveError } from "./drive-api.lazy";
 
 export const DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 const CLIENT_KEY = "instance-sync-drive-client";
@@ -10,7 +11,7 @@ const SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000;
 export interface OAuthClientLike {
     generateCodeVerifierAsync(): Promise<{ codeVerifier: string; codeChallenge?: string }>;
     generateAuthUrl(opts: Record<string, unknown>): string;
-    getToken(opts: { code: string; codeVerifier: string }): Promise<{ tokens: { refresh_token?: string | null } }>;
+    getToken(opts: { code: string; codeVerifier: string }): Promise<{ tokens: { refresh_token?: string | null; scope?: string | null } }>;
     setCredentials(credentials: { refresh_token?: string | null }): void;
     on(event: "tokens", listener: (tokens: { refresh_token?: string | null }) => void): unknown;
     revokeToken(token: string): Promise<unknown>;
@@ -27,6 +28,8 @@ export interface DriveAuthDeps {
         redirectUri: string;
         waitForCallback(timeoutMs: number): Promise<{ code?: string; state?: string; error?: string }>;
         close(): void;
+        /** Stop waiting (user cancelled): waitForCallback rejects. */
+        cancel?(): void;
     }>;
     fetchAccount(client: OAuthClientLike): Promise<{ accountId: string; email: string }>;
 }
@@ -53,7 +56,14 @@ interface SavedAuth {
  * scope drive.file, using the user's own OAuth client (ID + secret pasted in settings).
  */
 export class GoogleDriveAuthService {
+    private pendingSignIn: { cancel(): void } | null = null;
+
     constructor(private readonly deps: DriveAuthDeps) {}
+
+    /** Give up on a sign-in waiting for the browser. */
+    public cancelSignIn(): void {
+        this.pendingSignIn?.cancel();
+    }
 
     private client(): { clientId: string; clientSecret: string } | null {
         const c = this.deps.config.get<{ clientId: string; clientSecret: string }>(CLIENT_KEY);
@@ -101,6 +111,8 @@ export class GoogleDriveAuthService {
             throw new CustomError("Set the Google OAuth client ID and secret first", "sync-drive-not-configured");
         }
         const loopback = await this.deps.startLoopback();
+        let cancelled = false;
+        this.pendingSignIn = { cancel: () => { cancelled = true; loopback.cancel?.(); } };
         try {
             const oauth = this.deps.createOAuthClient(client.clientId, client.clientSecret, loopback.redirectUri);
             const { codeVerifier, codeChallenge } = await oauth.generateCodeVerifierAsync();
@@ -115,8 +127,10 @@ export class GoogleDriveAuthService {
             });
             await this.deps.openExternal(url);
 
-            const callback = await loopback.waitForCallback(SIGN_IN_TIMEOUT_MS).catch(e => {
-                throw new CustomError("Google sign-in was not completed in time", "sync-drive-auth-timeout", String(e));
+            const callback = await loopback.waitForCallback(SIGN_IN_TIMEOUT_MS).catch(() => {
+                throw cancelled
+                    ? new CustomError("Google sign-in cancelled", "sync-drive-auth-cancelled")
+                    : new CustomError("Google sign-in was not completed in time", "sync-drive-auth-timeout");
             });
             if (callback.error) {
                 throw new CustomError(`Google sign-in failed: ${callback.error}`, "sync-drive-auth", callback.error);
@@ -125,15 +139,19 @@ export class GoogleDriveAuthService {
                 throw new CustomError("Google sign-in returned an unexpected response", "sync-drive-auth");
             }
 
-            const { tokens } = await oauth.getToken({ code: callback.code, codeVerifier });
+            const { tokens } = await oauth.getToken({ code: callback.code, codeVerifier }).catch(e => { throw mapDriveError(e); });
             if (!tokens.refresh_token) {
                 throw new CustomError("Google did not return a refresh token", "sync-drive-auth");
             }
+            if (tokens.scope && !tokens.scope.split(" ").includes(DRIVE_FILE_SCOPE)) {
+                throw new CustomError("Google Drive access was not granted", "sync-drive-scope");
+            }
             oauth.setCredentials(tokens);
-            const account = await this.deps.fetchAccount(oauth);
+            const account = await this.deps.fetchAccount(oauth).catch(e => { throw mapDriveError(e); });
             await this.deps.secureStore.save(JSON.stringify({ refreshToken: tokens.refresh_token, ...account, clientId: client.clientId } satisfies SavedAuth));
             return this.getStatus();
         } finally {
+            this.pendingSignIn = null;
             loopback.close();
         }
     }
@@ -143,7 +161,8 @@ export class GoogleDriveAuthService {
         const saved = await this.saved();
         if (client && saved) {
             const oauth = this.deps.createOAuthClient(client.clientId, client.clientSecret, "http://127.0.0.1");
-            await oauth.revokeToken(saved.refreshToken).catch(e => log.warn("Could not revoke Google token", e));
+            // Never log the error itself: its message contains the revoke URL with the token
+            await oauth.revokeToken(saved.refreshToken).catch(e => log.warn("Could not revoke Google token", (e as { code?: string })?.code ?? "unknown"));
         }
         await this.deps.secureStore.clear();
     }

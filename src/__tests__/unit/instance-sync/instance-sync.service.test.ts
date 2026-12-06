@@ -987,4 +987,75 @@ describe("InstanceSyncService", () => {
             expect(deps.state.get(first.instanceId)).toMatchObject({ storeKind: "gdrive", driveClientId: "client-A", storeTarget: "gdrive://acc/root1" });
         });
     });
+
+    describe("interrupted push recovery (C1)", () => {
+        it("stays usable and completes on retry after a push failed mid-upload", async () => {
+            const { data: first } = await create(v1408, "T");
+            await put(v1408, "UserData/cfg.json", "v2");
+            await put(v1408, "UserData/new.json", "n");
+            const realCreate = deps.createStore;
+            let failNext = true;
+            deps.createStore = target => {
+                const store = realCreate(target);
+                const writeFile = store.writeFile.bind(store);
+                store.writeFile = async (...args: Parameters<typeof store.writeFile>) => {
+                    if (failNext && args[1] === "UserData/new.json") { failNext = false; throw new Error("token expired"); }
+                    return writeFile(...args);
+                };
+                return store;
+            };
+
+            await expect(lastValueFrom(service.push(v1408))).rejects.toThrow("token expired");
+
+            // the live manifest still describes revision 1, whose cfg.json now sits in history/
+            expect(await service.getStatus(v1408)).toBe("local-changed");
+            const other = path.join(base, "other.json");
+            await new FolderSyncStore(syncRoot).readFileTo(first.instanceId, "UserData/cfg.json", other, { expected: first.files["UserData/cfg.json"], revision: first.revision });
+            expect(await readFile(other, "utf-8")).toBe("v1");
+
+            const { data: pushed } = await lastValueFrom(service.push(v1408));
+            expect(Object.keys(pushed.files).sort()).toEqual(["UserData/cfg.json", "UserData/new.json"]);
+            expect(await service.getStatus(v1408)).toBe("in-sync");
+        });
+    });
+
+    describe("Drive client mismatch scope (I5)", () => {
+        const mismatched = async () => {
+            driveClientId = "client-A";
+            const { data: first } = await create(v1408, "T");
+            deps.state.save({ ...deps.state.get(first.instanceId), storeKind: "gdrive", driveClientId: "client-A" });
+            driveClientId = "client-B";
+            return first;
+        };
+
+        it("still lets settings, location and unlink change", async () => {
+            const first = await mismatched();
+
+            await service.setLaunchMode(v1408, "off");
+            await service.setExtraExcludes(v1408, ["UserData/X/"]);
+            await service.setStoreTarget(v1408, syncRoot);
+            expect(deps.state.get(first.instanceId)).toMatchObject({ launchMode: "off", storeKind: "folder" });
+        });
+
+        it("says Google Drive is not set up when no client is configured", async () => {
+            await mismatched();
+            driveClientId = undefined;
+
+            await expect(service.getStatus(v1408)).rejects.toMatchObject({ code: "sync-drive-not-configured" });
+        });
+    });
+
+    it("does not hide errors from the move target", async () => {
+        await create(v1408, "T");
+        const realCreate = deps.createStore;
+        deps.createStore = target => {
+            const store = realCreate(target);
+            if (target.endsWith("broken")) {
+                store.readManifest = async () => { throw Object.assign(new Error("auth"), { code: "sync-drive-auth" }); };
+            }
+            return store;
+        };
+
+        await expect(lastValueFrom(service.moveToTarget(v1408, path.join(base, "broken")))).rejects.toMatchObject({ code: "sync-drive-auth" });
+    });
 });

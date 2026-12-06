@@ -256,6 +256,8 @@
                 "signed-out": "Not signed in to Google Drive.",
                 "insecure-storage": "No system keyring was found: your Google sign-in is stored unencrypted on this PC.",
                 "sign-in": "Sign in with Google",
+                "cancel-sign-in": "Cancel sign-in",
+                "client-change-warning": "Changing the client signs you out. Instances synced with the old client are no longer visible to BS Manager (their files stay in Drive).",
                 "sign-out": "Sign out"
             },
             "steam-and-oculus": {
@@ -420,6 +422,30 @@
                 "sync-zip-game-mismatch": {
                     "title": "Different game version",
                     "msg": "This zip is for another Beat Saber version. Use \"Download as new version\" instead."
+                },
+                "sync-drive-unavailable": {
+                    "title": "Google Drive cannot be reached",
+                    "msg": "Check your internet connection and try again."
+                },
+                "sync-drive-bad-client": {
+                    "title": "OAuth client rejected",
+                    "msg": "Google rejected the client ID or secret. Check them in Settings → Instance sync: Google Drive."
+                },
+                "sync-drive-api-disabled": {
+                    "title": "Google Drive API not enabled",
+                    "msg": "Enable \"Google Drive API\" in your Google Cloud project (APIs & Services → Library), then try again."
+                },
+                "sync-drive-scope": {
+                    "title": "Drive access not granted",
+                    "msg": "Sign in again and allow BS Manager to access the files it creates in your Drive."
+                },
+                "sync-drive-quota": {
+                    "title": "Google Drive is full",
+                    "msg": "Free up space in your Google Drive (and empty its trash), then try again."
+                },
+                "sync-drive-rate-limit": {
+                    "title": "Google Drive is busy",
+                    "msg": "Too many requests right now. Wait a minute and try again."
                 },
                 "drive-signed-in": {
                     "title": "Signed in to Google Drive",
@@ -979,7 +1005,7 @@
                     "status-label": "Status:",
                     "last-synced": "Last synced on this PC:",
                     "never": "never",
-                    "folder": "Sync folder",
+                    "folder": "Sync location",
                     "change-folder": "Change folder",
                     "use-drive": "Use Google Drive",
                     "move": "Upload this instance there (move). Leave unticked if it is already there, e.g. another PC moved it.",
@@ -1027,14 +1053,14 @@
             },
             "setup": {
                 "title": "Sync instance",
-                "description": "Pick a folder your sync client (OneDrive, Dropbox, Syncthing…) keeps in sync between your PCs.",
-                "no-folder": "No folder selected",
+                "description": "Pick a folder your sync client (OneDrive, Dropbox, Syncthing…) keeps in sync between your PCs, or use Google Drive.",
+                "no-folder": "No location selected",
                 "choose-folder": "Choose folder",
                 "use-drive": "Use Google Drive",
                 "create-title": "Upload this version as a new instance",
                 "create": "Create",
-                "existing-title": "Instances in this folder",
-                "no-instances": "No instances in this folder yet.",
+                "existing-title": "Instances here",
+                "no-instances": "No instances here yet.",
                 "link": "Link here",
                 "pull-new": "Download as new version",
                 "join-title": "Add from sync folder"

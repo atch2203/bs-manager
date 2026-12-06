@@ -50,7 +50,7 @@ describe("GoogleDriveSyncStore", () => {
     });
 
     it("treats a half-written manifest as still syncing", async () => {
-        const inst = await drive.createFolder(drive.rootId, "id-1");
+        const inst = (await drive.createFolder(drive.rootId, "id-1")).id;
         drive.putFile(inst, "manifest.json", "{\"schema");
 
         await expect(store.readManifest("id-1")).rejects.toBeInstanceOf(RemoteStillSyncingError);
@@ -121,5 +121,33 @@ describe("GoogleDriveSyncStore", () => {
 
         expect(await store.findConflictCopies("id-1")).toEqual([]);
         expect(drive.childrenOf(inst).filter(n => n.name === "manifest.json")).toHaveLength(1);
+    });
+
+    it("finds a file of the live revision in history after an interrupted push (C1)", async () => {
+        await store.writeFile("id-1", "UserData/cfg.json", await src("v1", "v1"));
+        await store.archiveToHistory("id-1", "r1", ["UserData/cfg.json"], manifest("id-1"));
+        await store.writeFile("id-1", "UserData/cfg.json", await src("v2", "v2-partial"));
+        const expected = { sha256: sha256("v1"), size: 2 };
+
+        expect(await store.hasFile("id-1", "UserData/cfg.json", expected)).toBe(false);
+        expect(await store.hasFile("id-1", "UserData/cfg.json", expected, "r1")).toBe(true);
+        const dest = path.join(tmp, "out.json");
+        await store.readFileTo("id-1", "UserData/cfg.json", dest, { expected, revision: "r1" });
+        expect(await readFile(dest, "utf-8")).toBe("v1");
+    });
+
+    it("looks up files with one listing per folder, not one query per file (I1)", async () => {
+        for (let i = 0; i < 20; i++) {
+            await store.writeFile("id-1", `UserData/f${i}.json`, await src(`f${i}`, `c${i}`));
+        }
+        const fresh = new GoogleDriveSyncStore(drive, drive.rootId);
+        drive.calls.length = 0;
+
+        for (let i = 0; i < 20; i++) {
+            await fresh.hasFile("id-1", `UserData/f${i}.json`, { sha256: sha256(`c${i}`), size: 2 });
+        }
+
+        expect(drive.calls.filter(c => c === "findChildren")).toHaveLength(0);
+        expect(drive.calls.filter(c => c === "listChildren").length).toBeLessThanOrEqual(4);
     });
 });

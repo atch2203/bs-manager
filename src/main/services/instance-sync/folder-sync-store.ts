@@ -87,19 +87,11 @@ export class FolderSyncStore implements SyncStore {
         return writeJsonAtomic(path.join(this.instanceDir(manifest.instanceId), MANIFEST_FILE), manifest);
     }
 
-    public async readFileTo(instanceId: string, manifestPath: string, destAbsPath: string): Promise<void> {
-        await mkdir(path.dirname(destAbsPath), { recursive: true });
-        await copyFile(this.filePath(instanceId, manifestPath), destAbsPath);
+    private historyPath(instanceId: string, revision: string, manifestPath: string): string {
+        return path.join(this.instanceDir(instanceId), "history", revision, ...manifestPath.split("/"));
     }
 
-    public async writeFile(instanceId: string, manifestPath: string, sourceAbsPath: string): Promise<void> {
-        const dest = this.filePath(instanceId, manifestPath);
-        await mkdir(path.dirname(dest), { recursive: true });
-        await copyFile(sourceAbsPath, dest);
-    }
-
-    public async hasFile(instanceId: string, manifestPath: string, expected: ManifestFileEntry): Promise<boolean> {
-        const p = this.filePath(instanceId, manifestPath);
+    private async matches(p: string, expected: ManifestFileEntry): Promise<boolean> {
         const st = await stat(p).catch((): null => null);
         if (!st?.isFile() || st.size !== expected.size) {
             return false;
@@ -110,6 +102,40 @@ export class FolderSyncStore implements SyncStore {
             this.opts.hashCache?.set(p, st.size, st.mtimeMs, sha256);
         }
         return sha256 === expected.sha256;
+    }
+
+    /** Where the copy matching `expected` lives: files/, else history/<revision>/ (null when neither). */
+    private async locate(instanceId: string, manifestPath: string, expected: ManifestFileEntry, revision?: string): Promise<string | null> {
+        const primary = this.filePath(instanceId, manifestPath);
+        if (await this.matches(primary, expected)) {
+            return primary;
+        }
+        if (revision) {
+            const archived = this.historyPath(instanceId, revision, manifestPath);
+            if (await this.matches(archived, expected)) {
+                return archived;
+            }
+        }
+        return null;
+    }
+
+    public async readFileTo(instanceId: string, manifestPath: string, destAbsPath: string, opts?: { expected: ManifestFileEntry; revision: string }): Promise<void> {
+        const source = opts ? await this.locate(instanceId, manifestPath, opts.expected, opts.revision) : this.filePath(instanceId, manifestPath);
+        if (!source) {
+            throw new RemoteStillSyncingError([manifestPath]);
+        }
+        await mkdir(path.dirname(destAbsPath), { recursive: true });
+        await copyFile(source, destAbsPath);
+    }
+
+    public async writeFile(instanceId: string, manifestPath: string, sourceAbsPath: string): Promise<void> {
+        const dest = this.filePath(instanceId, manifestPath);
+        await mkdir(path.dirname(dest), { recursive: true });
+        await copyFile(sourceAbsPath, dest);
+    }
+
+    public async hasFile(instanceId: string, manifestPath: string, expected: ManifestFileEntry, revision?: string): Promise<boolean> {
+        return !!(await this.locate(instanceId, manifestPath, expected, revision));
     }
 
     public async removeFile(instanceId: string, manifestPath: string): Promise<void> {

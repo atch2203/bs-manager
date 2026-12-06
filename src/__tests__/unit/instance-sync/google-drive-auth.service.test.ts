@@ -1,8 +1,10 @@
 import { DRIVE_FILE_SCOPE, DriveAuthDeps, GoogleDriveAuthService, OAuthClientLike } from "main/services/instance-sync/google-drive-auth.service";
 
 jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
+// eslint-disable-next-line import/first
+import log from "electron-log";
 
-function setup(opts: { callback?: { code?: string; state?: string; error?: string } | "timeout"; secure?: boolean } = {}) {
+function setup(opts: { callback?: { code?: string; state?: string; error?: string } | "timeout" | "never"; secure?: boolean } = {}) {
     const config = new Map<string, unknown>();
     let saved: string | null = null;
     const listeners: ((t: { refresh_token?: string }) => void)[] = [];
@@ -10,12 +12,13 @@ function setup(opts: { callback?: { code?: string; state?: string; error?: strin
     const client: jest.Mocked<OAuthClientLike> = {
         generateCodeVerifierAsync: jest.fn().mockResolvedValue({ codeVerifier: "verifier", codeChallenge: "challenge" }),
         generateAuthUrl: jest.fn((o: Record<string, unknown>) => { authUrls.push(o); return "https://accounts.google.com/auth"; }),
-        getToken: jest.fn().mockResolvedValue({ tokens: { refresh_token: "refresh-1", access_token: "a" } }),
+        getToken: jest.fn().mockResolvedValue({ tokens: { refresh_token: "refresh-1", access_token: "a", scope: "https://www.googleapis.com/auth/drive.file" } }),
         setCredentials: jest.fn(),
         on: jest.fn((_e: "tokens", cb: (t: { refresh_token?: string }) => void) => { listeners.push(cb); }),
         revokeToken: jest.fn().mockResolvedValue({}),
     };
     let expectedState: string;
+    let cancelLoopback: (() => void) | undefined;
     const deps: DriveAuthDeps = {
         config: { get: <T>(k: string) => config.get(k) as T, set: (k: string, v: unknown) => { config.set(k, v); } },
         secureStore: {
@@ -30,9 +33,11 @@ function setup(opts: { callback?: { code?: string; state?: string; error?: strin
             redirectUri: "http://127.0.0.1:5555",
             waitForCallback: async () => {
                 if (opts.callback === "timeout") { throw Object.assign(new Error("timeout"), { code: "sync-drive-auth-timeout" }); }
+                if (opts.callback === "never") { return new Promise<never>((_, reject) => { cancelLoopback = () => reject(new Error("cancelled")); }); }
                 return opts.callback ?? { code: "code-1", state: expectedState };
             },
             close: jest.fn(),
+            cancel: () => cancelLoopback?.(),
         })),
         fetchAccount: jest.fn().mockResolvedValue({ accountId: "acc-1", email: "me@example.com" }),
     };
@@ -133,5 +138,55 @@ describe("GoogleDriveAuthService", () => {
         const { service } = setup({ secure: false });
 
         expect((await service.getStatus()).insecureStorage).toBe(true);
+    });
+
+    it("never writes the token to the log when revoking fails offline (I3)", async () => {
+        const { service, client } = setup();
+        service.setClient("id", "secret");
+        await service.signIn();
+        client.revokeToken.mockRejectedValue(new Error("request to https://oauth2.googleapis.com/revoke?token=refresh-1 failed, reason: getaddrinfo ENOTFOUND"));
+
+        await service.signOut();
+
+        expect(JSON.stringify((log.warn as jest.Mock).mock.calls)).not.toContain("refresh-1");
+    });
+
+    it.each([
+        [{ message: "invalid_client" }, "sync-drive-bad-client"],
+        [{ message: "unauthorized_client" }, "sync-drive-bad-client"],
+        [{ code: "ENOTFOUND" }, "sync-drive-unavailable"],
+    ])("explains a failed token exchange %o as %s", async (error, code) => {
+        const { service, client } = setup();
+        service.setClient("id", "secret");
+        client.getToken.mockRejectedValue(error);
+
+        await expect(service.signIn()).rejects.toMatchObject({ code });
+    });
+
+    it("explains that the Drive API is not enabled in the Cloud project", async () => {
+        const { service, deps } = setup();
+        service.setClient("id", "secret");
+        (deps.fetchAccount as jest.Mock).mockRejectedValue({ response: { status: 403, data: { error: { errors: [{ reason: "accessNotConfigured" }] } } }, message: "Google Drive API has not been used in project" });
+
+        await expect(service.signIn()).rejects.toMatchObject({ code: "sync-drive-api-disabled" });
+    });
+
+    it("refuses a sign-in where the Drive permission was not granted", async () => {
+        const { service, client } = setup();
+        service.setClient("id", "secret");
+        client.getToken.mockResolvedValue({ tokens: { refresh_token: "r", scope: "openid" } });
+
+        await expect(service.signIn()).rejects.toMatchObject({ code: "sync-drive-scope" });
+    });
+
+    it("can cancel a pending sign-in", async () => {
+        const { service } = setup({ callback: "never" });
+        service.setClient("id", "secret");
+
+        const pending = service.signIn();
+        await new Promise(r => { setTimeout(r, 0); });
+        service.cancelSignIn();
+
+        await expect(pending).rejects.toMatchObject({ code: "sync-drive-auth-cancelled" });
     });
 });
