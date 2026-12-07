@@ -100,4 +100,21 @@ describe("runPush", () => {
         expect(await pathExists(path.join(syncRoot, "inst", "history", first.revision, "UserData", "gone.json"))).toBe(true);
         expect(await pathExists(path.join(syncRoot, "inst", "files", "UserData", "gone.json"))).toBe(false);
     });
+
+    it("reports progress in bytes uploaded", async () => {
+        await put("UserData/a.json", "12345");
+        await put("UserData/b.json", "123");
+        const events: { current: number; total: number; extra?: unknown }[] = [];
+
+        await new Promise<void>((resolve, reject) => {
+            runPush({
+                store, root: instanceRoot, instance: { instanceId: "inst", name: "T" }, game: { version: "1.40.8", store: "steam" },
+                resolvers: noneClaimed, previous: null, machineId: "m", extraExcludes: [],
+            }).subscribe({ next: e => events.push(e), error: reject, complete: resolve });
+        });
+
+        const withBytes = events.filter(e => e.extra);
+        expect(withBytes.at(-1)).toMatchObject({ extra: { bytesDone: 8, bytesTotal: 8 } });
+        expect(withBytes.map(e => (e.extra as { bytesDone: number }).bytesDone)).toEqual([...withBytes.map(e => (e.extra as { bytesDone: number }).bytesDone)].sort((a, b) => a - b));
+    });
 });

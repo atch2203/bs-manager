@@ -85,7 +85,8 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps): Fetc
             if (hash) { hashes.set(folder, hash.toLowerCase()); }
         }
 
-        const known = await deps.maps.findOnBeatSaver([...hashes.values()]).catch(() => new Set<string>());
+        // A failed lookup must not look like "unknown map": that would upload every map
+        const known = await deps.maps.findOnBeatSaver([...hashes.values()]);
 
         const maps: ManifestMap[] = [];
         const claimedPaths = new Set<string>();

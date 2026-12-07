@@ -88,13 +88,11 @@ describe("fetchable resolvers", () => {
             expect((await r.matchMaps(mapFiles)).maps).toEqual([]);
         });
 
-        it("does not claim maps when BeatSaver lookup fails", async () => {
-            const r = createFetchableResolvers(ROOT, deps({ maps: { hashForFolder: async () => "abc", findOnBeatSaver: () => Promise.reject(new Error("offline")) } }));
+        it("fails instead of uploading every map when BeatSaver cannot be reached", async () => {
+            const offline = Object.assign(new Error("offline"), { code: "sync-upstream-unreachable" });
+            const r = createFetchableResolvers(ROOT, deps({ maps: { hashForFolder: async () => "abc", findOnBeatSaver: () => Promise.reject(offline) } }));
 
-            const result = await r.matchMaps(mapFiles);
-
-            expect(result.maps).toEqual([]);
-            expect(result.claimedPaths.size).toBe(0);
+            await expect(r.matchMaps(mapFiles)).rejects.toMatchObject({ code: "sync-upstream-unreachable" });
         });
     });
 

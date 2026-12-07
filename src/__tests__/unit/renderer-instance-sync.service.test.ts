@@ -585,4 +585,10 @@ describe("renderer InstanceSyncService", () => {
             expect(notifications.notifyWarning).toHaveBeenCalledTimes(1);
         });
     });
+
+    it("formats transfer sizes for the progress label", () => {
+        expect(InstanceSyncService.progressLabel({ bytesDone: 1.5e9, bytesTotal: 10.25e9 })).toBe("1.50 GB / 10.25 GB");
+        expect(InstanceSyncService.progressLabel({ bytesDone: 512e3, bytesTotal: 20e6 })).toBe("0.51 MB / 20.00 MB");
+        expect(InstanceSyncService.progressLabel(undefined)).toBeUndefined();
+    });
 });

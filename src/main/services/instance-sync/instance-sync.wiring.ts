@@ -15,6 +15,8 @@ import { LocalModelsManagerService } from "../additional-content/local-models-ma
 import { BeatSaverService } from "../thrid-party/beat-saver/beat-saver.service";
 import { ModelSaberService } from "../thrid-party/model-saber/model-saber.service";
 import { createFetchableResolvers } from "./fetchable-resolvers";
+import { lookupBeatSaverHashes } from "./beatsaver-lookup";
+import { BeatSaverApiService } from "../thrid-party/beat-saver/beat-saver-api.service";
 import { FolderSyncStore } from "./folder-sync-store";
 import { GoogleDriveApi } from "./drive-api.google";
 import { LazyDriveApi, mapDriveError } from "./drive-api.lazy";
@@ -112,6 +114,7 @@ function createDefaultDeps(): InstanceSyncDeps {
     const maps = LocalMapsManagerService.getInstance();
     const models = LocalModelsManagerService.getInstance();
     const beatSaver = BeatSaverService.getInstance();
+    const beatSaverApi = BeatSaverApiService.getInstance();
     const modelSaber = ModelSaberService.getInstance();
 
     const remoteHashCache = createRemoteHashCache(path.join(app.getPath("userData"), "instance-sync", "remote-hash-cache.json"));
@@ -149,10 +152,7 @@ function createDefaultDeps(): InstanceSyncDeps {
             },
             maps: {
                 hashForFolder: async folder => (await maps.loadMapInfoFromPath(folder))?.hash,
-                findOnBeatSaver: async hashes => {
-                    const details = await beatSaver.getMapDetailsFromHashs(hashes);
-                    return new Set(details.flatMap(d => d?.versions?.map(v => v.hash.toLowerCase()) ?? []));
-                },
+                findOnBeatSaver: hashes => lookupBeatSaverHashes(hashes, batch => beatSaverApi.getMapsDetailsByHashs(batch)),
             },
             models: {
                 existsOnModelSaber: async md5 => !!(await modelSaber.getModelByHash(md5)),

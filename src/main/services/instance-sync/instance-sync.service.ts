@@ -105,7 +105,7 @@ function forward<T>(inner: Observable<Progression<T>>, outer: Subscriber<Progres
         inner.subscribe({
             next: p => {
                 last = p.data ?? last;
-                outer.next({ current: p.current, total: p.total });
+                outer.next({ current: p.current, total: p.total, extra: p.extra });
             },
             error: reject,
             complete: () => resolve(last),

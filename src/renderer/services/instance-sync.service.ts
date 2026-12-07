@@ -1,4 +1,4 @@
-import { lastValueFrom, Observable } from "rxjs";
+import { lastValueFrom, map, Observable } from "rxjs";
 import { logRenderError } from "renderer";
 import { SyncConflictModal } from "renderer/components/modal/modal-types/instance-sync/sync-conflict-modal.component";
 import { PrePullModal } from "renderer/components/modal/modal-types/instance-sync/pre-pull-modal.component";
@@ -84,8 +84,20 @@ export class InstanceSyncService {
     }
 
     /** Run a progress Observable behind the progress bar and resolve with its last data. */
+    /** "1.50 GB / 10.25 GB" from a push/pull progress `extra`, or undefined when there is nothing to transfer info for. */
+    public static progressLabel(extra: unknown): string | undefined {
+        const bytes = extra as { bytesDone?: number; bytesTotal?: number } | undefined;
+        if (!bytes?.bytesTotal) { return undefined; }
+        const unit = bytes.bytesTotal >= 1e9 ? { size: 1e9, name: "GB" } : { size: 1e6, name: "MB" };
+        const fmt = (n: number) => `${(n / unit.size).toFixed(2)} ${unit.name}`;
+        return `${fmt(bytes.bytesDone ?? 0)} / ${fmt(bytes.bytesTotal)}`;
+    }
+
     private async run<T>(obs: Observable<Progression<T>>): Promise<T> {
-        this.progressBar.show(obs);
+        this.progressBar.show(obs.pipe(map(p => {
+            const label = InstanceSyncService.progressLabel(p?.extra);
+            return label && p.total ? { progression: Math.floor((p.current / p.total) * 100), label } : p;
+        })));
         try {
             let last: T;
             await lastValueFrom(obs, { defaultValue: undefined }).then(p => { last = p?.data; });

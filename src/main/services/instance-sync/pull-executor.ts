@@ -181,7 +181,9 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
             const steps = 3 + plan.deleteFiles.length + plan.deleteModelFiles.length + plan.deleteMapFolders.length
                 + plan.writeFiles.length + plan.downloadMaps.length + plan.downloadModels.length;
             let current = 0;
-            const tick = () => subscriber.next({ current: ++current, total: steps });
+            const bytesTotal = plan.writeFiles.reduce((sum, p) => sum + remote.files[p].size, 0);
+            let bytesDone = 0;
+            const tick = () => subscriber.next({ current: ++current, total: steps, extra: { bytesDone, bytesTotal } });
 
             const backup = new PullBackup(root, args.backupDir);
             const missingUpstream: PullResult["missingUpstream"] = [];
@@ -207,6 +209,7 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
                 for (const p of plan.writeFiles) {
                     await backup.track(p);
                     await store.readFileTo(id, p, abs(p), { expected: remote.files[p], revision: remote.revision });
+                    bytesDone += remote.files[p].size;
                     tick();
                 }
 
@@ -238,7 +241,7 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
             } else {
                 await backup.discard();
             }
-            subscriber.next({ current: steps, total: steps, data: { manifest: remote, missingUpstream } });
+            subscriber.next({ current: steps, total: steps, data: { manifest: remote, missingUpstream }, extra: { bytesDone, bytesTotal } });
             subscriber.complete();
         })().catch(e => subscriber.error(e));
     });

@@ -66,11 +66,15 @@ export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
                 }
             }
 
-            const total = toUpload.length + 1;
-            subscriber.next({ current: 0, total });
-            for (const [i, p] of toUpload.entries()) {
+            // Progress in bytes (+1 for the final manifest write), with the byte counts for the UI label
+            const bytesTotal = toUpload.reduce((sum, p) => sum + manifest.files[p].size, 0);
+            const total = bytesTotal + 1;
+            let bytesDone = 0;
+            subscriber.next({ current: 0, total, extra: { bytesDone, bytesTotal } });
+            for (const p of toUpload) {
                 await store.writeFile(instance.instanceId, p, absByPath.get(p));
-                subscriber.next({ current: i + 1, total });
+                bytesDone += manifest.files[p].size;
+                subscriber.next({ current: bytesDone, total, extra: { bytesDone, bytesTotal } });
             }
 
             await store.writeManifest(manifest);
@@ -83,7 +87,7 @@ export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
             });
             await store.ensureReadme(instance.instanceId);
 
-            subscriber.next({ current: total, total, data: manifest });
+            subscriber.next({ current: total, total, data: manifest, extra: { bytesDone, bytesTotal } });
             subscriber.complete();
         })().catch(e => subscriber.error(e));
     });
