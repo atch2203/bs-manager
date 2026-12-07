@@ -1,5 +1,17 @@
 const skipSigning = process.env.SKIP_SIGNING === "true";
 
+// Azure Artifact Signing (formerly Trusted Signing), used when these are set (e.g. by
+// .github/workflows/release-windows-signed.yaml). Authentication comes from AZURE_TENANT_ID,
+// AZURE_CLIENT_ID and AZURE_CLIENT_SECRET. Without them, the upstream certificate below is used.
+const azureSignOptions = ["AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_ACCOUNT", "AZURE_SIGNING_PROFILE", "AZURE_SIGNING_PUBLISHER"].every(name => process.env[name])
+    ? {
+          endpoint: process.env.AZURE_SIGNING_ENDPOINT,
+          codeSigningAccountName: process.env.AZURE_SIGNING_ACCOUNT,
+          certificateProfileName: process.env.AZURE_SIGNING_PROFILE,
+          publisherName: process.env.AZURE_SIGNING_PUBLISHER,
+      }
+    : null;
+
 const config = {
     extraResources: [
         "./assets/jsons/bs-versions.json",
@@ -18,7 +30,8 @@ const config = {
     afterPack: ".erb/scripts/after-pack.js",
     win: {
         signExecutable: !skipSigning,
-        signtoolOptions: skipSigning
+        azureSignOptions: !skipSigning && azureSignOptions ? azureSignOptions : undefined,
+        signtoolOptions: skipSigning || azureSignOptions
             ? null
             : {
                   signingHashAlgorithms: ["sha256"],

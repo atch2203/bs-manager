@@ -1,0 +1,78 @@
+# Builds the Windows installer signed with Azure Artifact Signing (formerly Trusted Signing).
+# Started by hand, because every signing is billed by Azure. Needs these repository secrets:
+#   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET      (app registration allowed to sign)
+#   AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE, AZURE_SIGNING_PUBLISHER
+# and optionally BSM_DRIVE_CLIENT_ID / BSM_DRIVE_CLIENT_SECRET (built-in Google Drive client).
+
+name: Signed Windows release
+
+on:
+    workflow_dispatch:
+        inputs:
+            ref:
+                description: "Tag or branch to build (e.g. v1.6.0-sync.1)"
+                required: true
+
+jobs:
+    windows-signed:
+        runs-on: windows-latest
+
+        env:
+            AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+            AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+            AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+            AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+            AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+            AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+            AZURE_SIGNING_PUBLISHER: ${{ secrets.AZURE_SIGNING_PUBLISHER }}
+            BSM_DRIVE_CLIENT_ID: ${{ secrets.BSM_DRIVE_CLIENT_ID }}
+            BSM_DRIVE_CLIENT_SECRET: ${{ secrets.BSM_DRIVE_CLIENT_SECRET }}
+
+        steps:
+            - name: Check out Git repository
+              uses: actions/checkout@v4
+              with:
+                  ref: ${{ inputs.ref }}
+
+            - name: Check signing secrets
+              shell: bash
+              run: |
+                  for name in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE AZURE_SIGNING_PUBLISHER; do
+                      if [ -z "${!name}" ]; then echo "::error::Missing repository secret $name"; exit 1; fi
+                  done
+
+            - name: Install pnpm
+              uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+              with:
+                  version: 10.34.4
+
+            - name: Use Node.js
+              uses: actions/setup-node@v4
+              with:
+                  node-version-file: .nvmrc
+                  cache: "pnpm"
+                  cache-dependency-path: |
+                      pnpm-lock.yaml
+                      release/app/pnpm-lock.yaml
+
+            - run: pnpm install --frozen-lockfile # NOSONAR
+            - run: pnpm run build
+
+            # Signs the app, the bundled helper .exe files and the installer
+            - name: Build signed installer
+              run: pnpm exec electron-builder --config electron-builder.config.js --publish never --win nsis --x64
+
+            - name: Verify signature
+              shell: pwsh
+              run: |
+                  Get-ChildItem release/build/*.exe | ForEach-Object {
+                      $sig = Get-AuthenticodeSignature $_.FullName
+                      Write-Host "$($_.Name): $($sig.Status) $($sig.SignerCertificate.Subject)"
+                      if ($sig.Status -ne "Valid") { throw "Not validly signed: $($_.Name)" }
+                  }
+
+            - name: Upload signed installer
+              uses: actions/upload-artifact@v4
+              with:
+                  name: windows-signed
+                  path: release/build/*.exe
