@@ -1067,7 +1067,7 @@ describe("InstanceSyncService", () => {
         deps.createStore = target => {
             const store = realCreate(target);
             const writeFile = store.writeFile.bind(store);
-            store.writeFile = async (...args: Parameters<typeof store.writeFile>) => { uploads++; await new Promise(r => { setTimeout(r, 20); }); return writeFile(...args); };
+            store.writeFile = async (...args: Parameters<typeof store.writeFile>) => { uploads++; await new Promise(resolve => { setTimeout(resolve, 20); }); return writeFile(...args); };
             return store;
         };
 

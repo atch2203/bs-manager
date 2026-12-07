@@ -103,7 +103,7 @@ describe("FolderSyncStore", () => {
         await store.ensureReadme("id-1");
         const readme = path.join(root, "id-1", "README.txt");
         const first = await stat(readme);
-        await new Promise(r => setTimeout(r, 20));
+        await new Promise(resolve => { setTimeout(resolve, 20); });
 
         await store.ensureReadme("id-1");
 

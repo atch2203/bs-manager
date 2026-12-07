@@ -33,7 +33,7 @@ function setup(opts: { callback?: { code?: string; state?: string; error?: strin
             redirectUri: "http://127.0.0.1:5555",
             waitForCallback: async () => {
                 if (opts.callback === "timeout") { throw Object.assign(new Error("timeout"), { code: "sync-drive-auth-timeout" }); }
-                if (opts.callback === "never") { return new Promise<never>((_, reject) => { cancelLoopback = () => reject(new Error("cancelled")); }); }
+                if (opts.callback === "never") { return new Promise<never>((_resolve, reject) => { cancelLoopback = () => reject(new Error("cancelled")); }); }
                 return opts.callback ?? { code: "code-1", state: expectedState };
             },
             close: jest.fn(),
@@ -113,7 +113,7 @@ describe("GoogleDriveAuthService", () => {
         expect(authorized).toMatchObject({ accountId: "acc-1", email: "me@example.com", clientId: "id" });
         expect(client.setCredentials).toHaveBeenLastCalledWith({ refresh_token: "refresh-1" });
         listeners.forEach(l => l({ refresh_token: "refresh-2" }));
-        await new Promise(r => { setTimeout(r, 0); });
+        await new Promise(resolve => { setTimeout(resolve, 0); });
         expect(JSON.parse(getSaved()).refreshToken).toBe("refresh-2");
     });
 
@@ -184,7 +184,7 @@ describe("GoogleDriveAuthService", () => {
         service.setClient("id", "secret");
 
         const pending = service.signIn();
-        await new Promise(r => { setTimeout(r, 0); });
+        await new Promise(resolve => { setTimeout(resolve, 0); });
         service.cancelSignIn();
 
         await expect(pending).rejects.toMatchObject({ code: "sync-drive-auth-cancelled" });
