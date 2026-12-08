@@ -17,6 +17,8 @@ export interface PushArgs {
     previous: SyncManifest | null;
     machineId: string;
     extraExcludes: string[];
+    /** Replay folders to include (default none); recorded in the manifest. */
+    keepReplays?: string[];
     cache?: HashCache;
     /** References to keep even though they are not on disk (items upstream no longer serves). */
     carryForward?: Pick<SyncManifest, "mods" | "maps" | "models">;
@@ -41,7 +43,7 @@ export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
             const { store, instance, previous, signal } = args;
             const report = phaseReporter(subscriber);
 
-            const scanned = await scanInstance(args.root, { extraExcludes: args.extraExcludes });
+            const scanned = await scanInstance(args.root, { extraExcludes: args.extraExcludes, keepReplays: args.keepReplays ?? [] });
             const content = await classifyInstance(scanned, args.resolvers, { cache: args.cache, report, signal });
             if (args.carryForward) {
                 const carry = args.carryForward;
@@ -61,6 +63,7 @@ export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
                 createdBy: args.machineId,
                 game: args.game,
                 ...content,
+                keepReplays: [...(args.keepReplays ?? [])].sort(),
             };
 
             throwIfCancelled(signal);

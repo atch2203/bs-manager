@@ -26,6 +26,7 @@ import type { InstanceIndexEntry, LaunchSyncMode, SyncInfo, SyncManifest, SyncSt
 import type { ConflictReport } from "main/services/instance-sync/conflict-report";
 import type { DriveAuthStatus } from "main/services/instance-sync/google-drive-auth.service";
 import type { PullOutcome, ZipImportOutcome, ZipInstanceInfo } from "main/services/instance-sync/instance-sync.service";
+import type { ReplayFolder } from "main/services/instance-sync/instance-scanner";
 
 export type IpcReplier<T> = (data: Observable<T>) => void;
 
@@ -193,6 +194,8 @@ export interface IpcChannelMapping {
     "sync-get-info": { request: BSVersion, response: SyncInfo };
     "sync-set-store-target": { request: { version: BSVersion; storeTarget: string }, response: void };
     "sync-set-extra-excludes": { request: { version: BSVersion; excludes: string[] }, response: void };
+    "sync-list-replay-folders": { request: BSVersion, response: ReplayFolder[] };
+    "sync-set-keep-replays": { request: { version: BSVersion; folders: string[] }, response: void };
     "sync-move-to-target": { request: { version: BSVersion; storeTarget: string }, response: Progression<SyncManifest> };
     "drive-get-status": { request: void, response: DriveAuthStatus };
     "drive-set-client": { request: { clientId: string; clientSecret: string }, response: DriveAuthStatus };

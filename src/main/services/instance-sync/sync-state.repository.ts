@@ -11,6 +11,11 @@ export interface InstanceSyncState {
     lastSyncedRevision: string | null;
     lastSyncedFingerprint: string | null;
     extraExcludes: string[];
+    /**
+     * Replay folders this instance syncs (shared by every PC: saved in the manifest, adopted on pull).
+     * Absent: none.
+     */
+    keepReplays?: string[];
     /** Absent means "ask". */
     launchMode?: LaunchSyncMode;
     /** Items of the last pulled revision that upstream no longer had; kept in the manifest on push. */

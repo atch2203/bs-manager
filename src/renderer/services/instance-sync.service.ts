@@ -13,6 +13,7 @@ import { CustomError } from "shared/models/exceptions/custom-error.class";
 import type { InstanceIndexEntry, LaunchSyncMode, SyncInfo, SyncPhaseProgress, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
 import type { ConflictReport } from "main/services/instance-sync/conflict-report";
 import type { DriveAuthStatus } from "main/services/instance-sync/google-drive-auth.service";
+import type { ReplayFolder } from "main/services/instance-sync/instance-scanner";
 import { IpcService } from "./ipc.service";
 import { ModalExitCode, ModalService } from "./modale.service";
 import { NotificationService } from "./notification.service";
@@ -441,7 +442,8 @@ export class InstanceSyncService {
             if (!info.linked) {
                 return;
             }
-            const res = await this.modals.openModal(SyncSettingsModal, { data: info });
+            const replayFolders = (await lastValueFrom(this.ipc.sendV2("sync-list-replay-folders", version)).catch((): ReplayFolder[] => [])) ?? [];
+            const res = await this.modals.openModal(SyncSettingsModal, { data: { ...info, replayFolders } });
             if (res.exitCode !== ModalExitCode.COMPLETED || !res.data) {
                 return;
             }
@@ -457,6 +459,10 @@ export class InstanceSyncService {
             const excludes = res.data.extraExcludes ?? info.extraExcludes;
             if (JSON.stringify(excludes) !== JSON.stringify(info.extraExcludes ?? [])) {
                 await lastValueFrom(this.ipc.sendV2("sync-set-extra-excludes", { version, excludes }), { defaultValue: undefined });
+            }
+            const keep = [...(res.data.keepReplays ?? info.keepReplays ?? [])].sort();
+            if (JSON.stringify(keep) !== JSON.stringify([...(info.keepReplays ?? [])].sort())) {
+                await lastValueFrom(this.ipc.sendV2("sync-set-keep-replays", { version, folders: keep }), { defaultValue: undefined });
             }
         } catch (e) {
             await this.handleError(version, e);

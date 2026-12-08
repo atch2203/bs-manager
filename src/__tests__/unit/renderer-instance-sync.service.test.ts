@@ -335,7 +335,7 @@ describe("renderer InstanceSyncService", () => {
 
             await service.openSettings(version);
 
-            expect(modals.openModal).toHaveBeenCalledWith("SyncSettingsModal", { data: info });
+            expect(modals.openModal).toHaveBeenCalledWith("SyncSettingsModal", { data: { ...info, replayFolders: [] } });
             expect(sendV2).toHaveBeenCalledWith("sync-set-store-target", { version, storeTarget: "/new" });
             expect(sendV2).toHaveBeenCalledWith("sync-set-launch-mode", { version, mode: "auto" });
         });
@@ -362,6 +362,23 @@ describe("renderer InstanceSyncService", () => {
         await service.openSettings(version);
 
         expect(sendV2).toHaveBeenCalledWith("sync-set-extra-excludes", { version, excludes: ["UserData/Big/"] });
+    });
+
+    it("lists replay folders in the settings window and saves the ones to keep", async () => {
+        const info = { linked: true, status: "in-sync", storeTarget: "/s", launchMode: "ask", extraExcludes: [] as string[], keepReplays: [] as string[] };
+        const folders = [{ path: "UserData/BeatLeader/Replays/", files: 3, bytes: 3e6 }];
+        const sendV2 = jest.fn((channel: string) => {
+            if (channel === "sync-get-info") { return of(info); }
+            if (channel === "sync-list-replay-folders") { return of(folders); }
+            return of(undefined);
+        });
+        const { service, modals } = createService(sendV2);
+        modals.openModal.mockResolvedValue({ exitCode: 0, data: { mode: "ask", storeTarget: "/s", extraExcludes: [], keepReplays: ["UserData/BeatLeader/Replays/"] } });
+
+        await service.openSettings(version);
+
+        expect(modals.openModal).toHaveBeenCalledWith("SyncSettingsModal", { data: { ...info, replayFolders: folders } });
+        expect(sendV2).toHaveBeenCalledWith("sync-set-keep-replays", { version, folders: ["UserData/BeatLeader/Replays/"] });
     });
 
     describe("zip", () => {

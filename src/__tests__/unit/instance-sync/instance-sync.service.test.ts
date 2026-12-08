@@ -1093,6 +1093,58 @@ describe("InstanceSyncService", () => {
         expect((await new FolderSyncStore(syncRoot).readManifest(first.instanceId)).files["UserData/cfg.json"].size).toBe(2);
     });
 
+    describe("replays and built-in levels", () => {
+        const BL = "UserData/BeatLeader/Replays/";
+        const LL = "UserData/LocalLeaderboard/Replays/";
+
+        it("leaves replays and built-in levels out until a replay folder is kept", async () => {
+            await put(v1408, `${BL}a.bsor`, "bl");
+            await put(v1408, `${LL}a.bsor`, "ll");
+            await put(v1408, "Beat Saber_Data/CustomLevels/Jaroslav Beck - Magic (Built in)/song.egg", "magic");
+            const { data: first } = await create(v1408, "T");
+
+            expect(Object.keys(first.files).sort()).toEqual(["UserData/cfg.json"]);
+            expect(first.keepReplays).toEqual([]);
+            expect((await service.listReplayFolders(v1408)).map(f => f.path).sort()).toEqual([BL, LL]);
+
+            await service.setKeepReplays(v1408, [BL]);
+            expect(await service.getStatus(v1408)).toBe("local-changed");
+            const { data: second } = await lastValueFrom(service.push(v1408));
+
+            expect(second.keepReplays).toEqual([BL]);
+            expect(Object.keys(second.files)).toContain(`${BL}a.bsor`);
+            expect(Object.keys(second.files)).not.toContain(`${LL}a.bsor`);
+            expect(await service.getStatus(v1408)).toBe("in-sync");
+        });
+
+        it("rejects folders that are not replay folders", async () => {
+            await create(v1408, "T");
+            await expect(service.setKeepReplays(v1408, ["UserData/"])).rejects.toMatchObject({ code: "sync-invalid-exclude" });
+        });
+
+        it("pulls leave replay folders the remote does not sync alone, and adopt the remote's choice", async () => {
+            await put(v1408, `${BL}a.bsor`, "bl");
+            const { data: first } = await create(v1408, "T");
+            await service.setKeepReplays(v1408, [BL]);
+            await lastValueFrom(service.push(v1408));
+
+            // Another PC (own sync state) with its own replays in both folders
+            const pc2 = new InstanceSyncService({ ...deps, state: new SyncStateRepository(fakeConfig()) });
+            const other: BSVersion = { BSVersion: "1.40.8", name: "Other" };
+            installed.push(other);
+            await put(other, `${LL}mine.bsor`, "only here");
+            await put(other, `${BL}mine.bsor`, "bl here");
+            await deps.versions.setVersionSyncInstanceId(v1408, null);
+            await lastValueFrom(pc2.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId }));
+            await lastValueFrom(pc2.resolveConflict(other, "remote"));
+
+            expect(await readFile(path.join(folderOf(other), `${LL}mine.bsor`), "utf-8")).toBe("only here");
+            expect(await pathExists(path.join(folderOf(other), `${BL}a.bsor`))).toBe(true);
+            expect(await pathExists(path.join(folderOf(other), `${BL}mine.bsor`))).toBe(false); // the kept folder follows the remote
+            expect(await pc2.getStatus(other)).toBe("in-sync");
+        });
+    });
+
     describe("cancelling", () => {
         const slowUploads = () => {
             const realCreate = deps.createStore;

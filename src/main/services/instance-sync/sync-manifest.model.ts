@@ -51,6 +51,11 @@ export interface SyncManifest {
     models: ManifestModel[];
     /** Uploaded files, keyed by manifest path (forward slashes) */
     files: Record<string, ManifestFileEntry>;
+    /**
+     * Replay folders this revision includes (e.g. "UserData/BeatLeader/Replays/"); other replay folders were
+     * left out, so pulls leave them alone. Absent in manifests from before the option: every replay folder.
+     */
+    keepReplays?: string[];
 }
 
 export type ManifestContent = Pick<SyncManifest, "mods" | "maps" | "models" | "files">;
@@ -84,6 +89,8 @@ export type SyncInfo =
           lastSyncedAt?: string;
           /** User-added excluded paths (defaults are always excluded). */
           extraExcludes: string[];
+          /** Replay folders synced for this instance (others are left out). */
+          keepReplays: string[];
       };
 
 /** Progress of one phase of a sync operation (sent as Progression.extra). */

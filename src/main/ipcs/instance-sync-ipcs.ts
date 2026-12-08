@@ -69,6 +69,14 @@ ipc.on("sync-set-extra-excludes", (args, reply) => {
     reply(from(getInstanceSyncService().setExtraExcludes(args.version, args.excludes)));
 });
 
+ipc.on("sync-list-replay-folders", (version, reply) => {
+    reply(from(getInstanceSyncService().listReplayFolders(version)));
+});
+
+ipc.on("sync-set-keep-replays", (args, reply) => {
+    reply(from(getInstanceSyncService().setKeepReplays(args.version, args.folders)));
+});
+
 ipc.on("sync-export-zip", (args, reply) => {
     reply(getInstanceSyncService().exportZip(args.version, args.outPath));
 });

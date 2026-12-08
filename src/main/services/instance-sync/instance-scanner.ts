@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, realpath, stat, writeFile } from "fs/promises
 import path from "path";
 import { hashFile } from "main/helpers/fs.helpers";
 import { throwIfCancelled } from "./sync-errors";
-import { isInScope, toManifestPath } from "./sync-scope";
+import { isSynced, replayFolderOf, SyncScope, toManifestPath } from "./sync-scope";
 
 export interface ScannedFile {
     /** Manifest path (forward slashes, relative to the instance root) */
@@ -48,7 +48,7 @@ const PENDING_DIR = "IPA/Pending";
 async function walkFiles(
     absDir: string,
     relDir: string,
-    extraExcludes: string[] | undefined,
+    scope: SyncScope,
     visitedDirs: Set<string>,
     onFile: (file: ScannedFile) => void,
 ): Promise<void> {
@@ -70,13 +70,13 @@ async function walkFiles(
         }
 
         if (st.isDirectory()) {
-            if (isInScope(`${manifestPath}/`, extraExcludes)) {
-                await walkFiles(absPath, manifestPath, extraExcludes, visitedDirs, onFile);
+            if (isSynced(`${manifestPath}/`, scope)) {
+                await walkFiles(absPath, manifestPath, scope, visitedDirs, onFile);
             }
             continue;
         }
 
-        if (st.isFile() && isInScope(manifestPath, extraExcludes)) {
+        if (st.isFile() && isSynced(manifestPath, scope)) {
             onFile({ path: manifestPath, absPath, size: st.size, mtimeMs: st.mtimeMs });
         }
     }
@@ -87,14 +87,14 @@ async function walkFiles(
  * (mods installed but not yet moved by IPA) are reported at their final path and win over installed copies.
  * Nothing is read: use hashFiles for the files whose content matters.
  */
-export async function scanInstance(root: string, opts: { extraExcludes?: string[] }): Promise<ScannedFile[]> {
+export async function scanInstance(root: string, opts: SyncScope): Promise<ScannedFile[]> {
     const byPath = new Map<string, ScannedFile>();
 
-    await walkFiles(root, "", opts.extraExcludes, new Set(), file => byPath.set(file.path, file));
+    await walkFiles(root, "", opts, new Set(), file => byPath.set(file.path, file));
 
     const pendingRoot = path.join(root, ...PENDING_DIR.split("/"));
     if (await stat(pendingRoot).then(st => st.isDirectory()).catch(() => false)) {
-        await walkFiles(pendingRoot, "", opts.extraExcludes, new Set(), file => byPath.set(file.path, file));
+        await walkFiles(pendingRoot, "", opts, new Set(), file => byPath.set(file.path, file));
     }
 
     // Plain code-unit order (not localeCompare) so manifests sort identically on every OS
@@ -102,6 +102,31 @@ export async function scanInstance(root: string, opts: { extraExcludes?: string[
         if (a.path === b.path) { return 0; }
         return a.path < b.path ? -1 : 1;
     });
+}
+
+export interface ReplayFolder {
+    /** Manifest folder path, e.g. "UserData/BeatLeader/Replays/" */
+    path: string;
+    files: number;
+    bytes: number;
+}
+
+/** Replay folders of the instance (kept or not), with their size, largest first. */
+export async function findReplayFolders(root: string, scope: SyncScope = {}): Promise<ReplayFolder[]> {
+    const userData = path.join(root, "UserData");
+    if (!(await stat(userData).then(st => st.isDirectory()).catch(() => false))) {
+        return [];
+    }
+    const folders = new Map<string, ReplayFolder>();
+    await walkFiles(userData, "UserData", { ...scope, keepReplays: "all" }, new Set(), file => {
+        const folder = replayFolderOf(file.path);
+        if (!folder) { return; }
+        const entry = folders.get(folder) ?? { path: folder, files: 0, bytes: 0 };
+        entry.files++;
+        entry.bytes += file.size;
+        folders.set(folder, entry);
+    });
+    return [...folders.values()].sort((a, b) => b.bytes - a.bytes);
 }
 
 /** Fill sha256 of `files` (cache first), reporting bytes done/total. */

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { LaunchSyncMode, SyncInfo } from "main/services/instance-sync/sync-manifest.model";
+import type { ReplayFolder } from "main/services/instance-sync/instance-scanner";
 import { DEFAULT_SYNC_EXCLUDES } from "main/services/instance-sync/sync-scope";
 import { BsmButton } from "renderer/components/shared/bsm-button.component";
 import { useService } from "renderer/hooks/use-service.hook";
@@ -13,11 +14,15 @@ export interface SyncSettingsResult {
     mode: LaunchSyncMode;
     storeTarget: string;
     extraExcludes: string[];
+    /** Replay folders to sync (manifest paths ending with "/"). */
+    keepReplays: string[];
     /** Upload the instance to the new location instead of just pointing at it. */
     move?: boolean;
 }
 
-type LinkedInfo = Extract<SyncInfo, { linked: true }>;
+type LinkedInfo = Extract<SyncInfo, { linked: true }> & { replayFolders: ReplayFolder[] };
+
+const formatSize = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${(bytes / 1e6).toFixed(1)} MB`);
 
 export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> = ({ resolver, options: { data } }) => {
     const t = useTranslation();
@@ -32,6 +37,8 @@ export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> =
     }, []);
     const [excludesText, setExcludesText] = useState((data.extraExcludes ?? []).join("\n"));
     const extraExcludes = excludesText.split("\n").map(line => line.trim()).filter(Boolean);
+    const [keepReplays, setKeepReplays] = useState<string[]>(data.keepReplays ?? []);
+    const toggleReplays = (folder: string, keep: boolean) => setKeepReplays(prev => (keep ? [...prev, folder] : prev.filter(f => f !== folder)));
 
     const change = async (kind: "folder" | "gdrive") => {
         const target = await instanceSync.pickTarget(kind, kind === "folder" && !storeTarget.startsWith("gdrive://") ? storeTarget : undefined);
@@ -90,9 +97,22 @@ export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> =
             />
             <p className="text-xs opacity-60">{t("modals.instance-sync.settings.default-excludes")} {DEFAULT_SYNC_EXCLUDES.join(", ")}</p>
 
+            <p className="mt-3 font-bold">{t("modals.instance-sync.settings.replays")}</p>
+            <p className="text-sm opacity-70">{t("modals.instance-sync.settings.replays-help")}</p>
+            {!data.replayFolders.length && <p className="text-sm opacity-70 mt-1">{t("modals.instance-sync.settings.replays-none")}</p>}
+            {data.replayFolders.map(folder => (
+                <label key={folder.path} htmlFor={`replays-${folder.path}`} className="flex items-start gap-2 mt-1 text-sm cursor-pointer">
+                    <input id={`replays-${folder.path}`} type="checkbox" className="mt-1" checked={keepReplays.includes(folder.path)} onChange={e => toggleReplays(folder.path, e.target.checked)} />
+                    <span>
+                        <span className="block font-mono">{folder.path}</span>
+                        <span className="block opacity-70">{t("modals.instance-sync.settings.replays-files", { count: String(folder.files), size: formatSize(folder.bytes) })}</span>
+                    </span>
+                </label>
+            ))}
+
             <div className="grid grid-flow-col grid-cols-2 gap-4 mt-4">
                 <BsmButton typeColor="cancel" className="rounded-md text-center transition-all" withBar={false} text="misc.cancel" onClick={() => resolver({ exitCode: ModalExitCode.CANCELED })} />
-                <BsmButton typeColor="primary" className="rounded-md text-center transition-all" withBar={false} text="modals.instance-sync.settings.save" onClick={() => resolver({ exitCode: ModalExitCode.COMPLETED, data: { mode, storeTarget, extraExcludes, move } })} />
+                <BsmButton typeColor="primary" className="rounded-md text-center transition-all" withBar={false} text="modals.instance-sync.settings.save" onClick={() => resolver({ exitCode: ModalExitCode.COMPLETED, data: { mode, storeTarget, extraExcludes, keepReplays, move } })} />
             </div>
         </div>
     );

@@ -8,13 +8,13 @@ import { Progression } from "main/helpers/fs.helpers";
 import { BSVersion, BSVersionMetadata } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { classifyInstance, FetchableResolvers } from "./content-classifier";
-import { createJsonHashCache, hashFiles, ScannedFile, scanInstance } from "./instance-scanner";
+import { createJsonHashCache, findReplayFolders, hashFiles, ReplayFolder, ScannedFile, scanInstance } from "./instance-scanner";
 import { findNotReady, PullPorts, PullResult, recoverInterruptedPull, runPull } from "./pull-executor";
 import { phaseReporter, runPush } from "./push-executor";
 import { RemoteStillSyncingError, throwIfCancelled } from "./sync-errors";
 import { buildConflictReport, ConflictReport } from "./conflict-report";
 import { InstanceIndex, InstanceIndexEntry, LaunchSyncMode, ManifestContent, ManifestGame, SyncInfo, SyncManifest, SyncStatus } from "./sync-manifest.model";
-import { CONTENT_ROOTS, isContentPath } from "./sync-scope";
+import { CONTENT_ROOTS, isContentPath, KeepReplays, replayFolderOf } from "./sync-scope";
 import { InstanceSyncState, SyncStateRepository } from "./sync-state.repository";
 import { computeSyncStatus, fingerprint, FINGERPRINT_PREFIX, legacyFingerprint } from "./sync-status";
 import { SyncStore } from "./sync-store.interface";
@@ -289,8 +289,21 @@ export class InstanceSyncService {
     }
 
     /** List files only (no hashing): enough for status fingerprints and backups. */
-    private scan(root: string, state: InstanceSyncState): Promise<ScannedFile[]> {
-        return scanInstance(root, { extraExcludes: state.extraExcludes });
+    private scan(root: string, state: InstanceSyncState, keepReplays: KeepReplays = state.keepReplays ?? []): Promise<ScannedFile[]> {
+        return scanInstance(root, { extraExcludes: state.extraExcludes, keepReplays });
+    }
+
+    /**
+     * Replay folders `remote` covers. Pulls and comparisons scan with these, so replay folders the remote left out
+     * are neither deleted nor reported as differences. Manifests from before the option hold every replay folder.
+     */
+    private static remoteReplays(remote: SyncManifest): KeepReplays {
+        return remote.keepReplays ?? "all";
+    }
+
+    /** The replay choice is per instance: a pull adopts the remote's (older manifests keep this PC's). */
+    private static adoptReplays(state: InstanceSyncState, remote: SyncManifest): InstanceSyncState {
+        return remote.keepReplays ? { ...state, keepReplays: [...remote.keepReplays] } : state;
     }
 
     /** Split `files` into references and files to upload, hashing only the latter (through the hash cache). */
@@ -414,7 +427,7 @@ export class InstanceSyncService {
     private async pullInto(version: BSVersion, link: Linked, remote: SyncManifest, op: Op, allowShared = false): Promise<PullOutcome> {
         await this.recoverInterruptedPulls(link.instanceId);
         const shared = await this.checkLinkedContent(link.root, allowShared);
-        const local = await this.classify(version, link.root, await this.scan(link.root, link.state), link.instanceId, op);
+        const local = await this.classify(version, link.root, await this.scan(link.root, link.state, InstanceSyncService.remoteReplays(remote)), link.instanceId, op);
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
         const result = await forward(runPull({
             store: link.store,
@@ -431,7 +444,8 @@ export class InstanceSyncService {
         }
 
         // Items upstream no longer serves are remembered, and kept in the manifest by later pushes
-        this.markSynced(link.state, remote.revision, await this.scan(link.root, link.state), result.missingUpstream);
+        const adopted = InstanceSyncService.adoptReplays(link.state, remote);
+        this.markSynced(adopted, remote.revision, await this.scan(link.root, adopted), result.missingUpstream);
         return { ...result, version };
     }
 
@@ -493,10 +507,12 @@ export class InstanceSyncService {
 
         // Same content on both sides: start in sync instead of asking which side to keep
         const link = await this.linked(version);
-        const files = await this.scan(link.root, state);
+        const files = await this.scan(link.root, state, InstanceSyncService.remoteReplays(remote));
         const local = await this.classify(version, link.root, files, link.instanceId, op);
+        const adopted = InstanceSyncService.adoptReplays(state, remote);
+        this.deps.state.save(adopted);
         if (buildConflictReport(null, local, remote).both.length === 0) {
-            this.markSynced(state, remote.revision, files);
+            this.markSynced(adopted, remote.revision, await this.scan(link.root, adopted));
         }
         return this.getStatus(version);
     }
@@ -535,6 +551,7 @@ export class InstanceSyncService {
             previous,
             machineId: this.deps.state.machineId(),
             extraExcludes: link.state.extraExcludes,
+            keepReplays: link.state.keepReplays ?? [],
             cache,
             carryForward: this.carryForward(link.state, carryFrom),
             signal: op.signal,
@@ -686,6 +703,7 @@ export class InstanceSyncService {
             launchMode: state.launchMode ?? "ask",
             lastSyncedAt: state.lastSyncedAt,
             extraExcludes: state.extraExcludes ?? [],
+            keepReplays: state.keepReplays ?? [],
         };
         try {
             info.status = await this.getStatus(version);
@@ -709,6 +727,27 @@ export class InstanceSyncService {
         this.deps.state.save({ ...link.state, extraExcludes: cleaned });
     }
 
+    /** Replay folders of the version (synced or not) with their size, for the settings. */
+    public async listReplayFolders(version: BSVersion): Promise<ReplayFolder[]> {
+        const root = await this.deps.versions.getVersionPath(version);
+        const state = await this.linked(version, false).then(l => l.state).catch((): null => null);
+        return findReplayFolders(root, { extraExcludes: state?.extraExcludes ?? [] });
+    }
+
+    /**
+     * Choose the replay folders this instance syncs (manifest folder paths ending with "/").
+     * Applies to every PC with the next push; until then this PC shows "local-changed".
+     */
+    public async setKeepReplays(version: BSVersion, folders: string[]): Promise<void> {
+        const link = await this.linked(version, false);
+        const cleaned = [...new Set(folders.map(f => (f.endsWith("/") ? f : `${f}/`).replace(/\\/g, "/")))].sort();
+        const invalid = cleaned.filter(f => replayFolderOf(f) !== f);
+        if (invalid.length) {
+            throw new CustomError("Not a replay folder", "sync-invalid-exclude", invalid);
+        }
+        this.deps.state.save({ ...link.state, keepReplays: cleaned });
+    }
+
     /** Point this PC at another copy of the same instance (e.g. the sync client's folder moved). */
     public async setStoreTarget(version: BSVersion, storeTarget: string): Promise<void> {
         const link = await this.linked(version, false);
@@ -729,7 +768,7 @@ export class InstanceSyncService {
         if (lastSynced) {
             base = lastSynced === remote.revision ? remote : await link.store.readHistoryManifest(link.instanceId, lastSynced).catch((): null => null);
         }
-        const local = await this.classify(version, link.root, await this.scan(link.root, link.state), link.instanceId, op);
+        const local = await this.classify(version, link.root, await this.scan(link.root, link.state, InstanceSyncService.remoteReplays(remote)), link.instanceId, op);
         const copies = await link.store.findConflictCopies(link.instanceId).catch((): string[] => []);
         return {
             ...buildConflictReport(base, local, remote),
@@ -789,7 +828,7 @@ export class InstanceSyncService {
     private async pullOnce(version: BSVersion, root: string, store: SyncStore, remote: SyncManifest, op: Op, allowShared = false): Promise<PullResult> {
         const shared = await this.checkLinkedContent(root, allowShared);
         const scanState = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
-        const local = await this.classify(version, root, await this.scan(root, scanState), remote.instanceId, op);
+        const local = await this.classify(version, root, await this.scan(root, scanState, InstanceSyncService.remoteReplays(remote)), remote.instanceId, op);
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
         const result = await forward(runPull({
             store,
@@ -832,6 +871,7 @@ export class InstanceSyncService {
                     previous: null,
                     machineId: this.deps.state.machineId(),
                     extraExcludes: state?.extraExcludes ?? [],
+                    keepReplays: state?.keepReplays ?? [],
                     cache,
                     carryForward: state ? this.carryForward(state, previous) : undefined,
                     signal: op.signal,
@@ -903,7 +943,7 @@ export class InstanceSyncService {
             const state = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
             const stamp = new Date().toISOString().replace(/[:.]/g, "-");
             const backupDir = path.join(this.backupRoot(remote.instanceId), stamp);
-            for (const f of (await this.scan(root, state)).filter(file => isContentPath(file.path))) {
+            for (const f of (await this.scan(root, state, InstanceSyncService.remoteReplays(remote))).filter(file => isContentPath(file.path))) {
                 throwIfCancelled(op.signal);
                 await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
             }
@@ -926,7 +966,10 @@ export class InstanceSyncService {
             } else {
                 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
                 const backupDir = path.join(this.backupRoot(link.instanceId), stamp);
-                for (const f of (await this.scan(link.root, link.state)).filter(file => isContentPath(file.path))) {
+                // Back up what the pull can replace: the remote's replay folders too
+                const remote = await link.store.readManifest(link.instanceId).catch((): null => null);
+                const replays = remote ? InstanceSyncService.remoteReplays(remote) : "all";
+                for (const f of (await this.scan(link.root, link.state, replays)).filter(file => isContentPath(file.path))) {
                     throwIfCancelled(signal);
                     await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
                 }
