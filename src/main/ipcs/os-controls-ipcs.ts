@@ -50,6 +50,7 @@ ipc.on("save-file", (args, reply) => {
         if (res.canceled || !res.filePath) {
             throw new Error("No file path selected");
         }
+        log.info("Save dialog", { suggested: args.filename, chosen: res.filePath });
         return res.filePath;
     })));
 });

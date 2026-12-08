@@ -392,6 +392,16 @@ describe("renderer InstanceSyncService", () => {
             expect(notifications.notifySuccess).toHaveBeenCalledTimes(1);
         });
 
+        it("suggests a name without dots and adds .zip when the dialog drops it", async () => {
+            const sendV2 = jest.fn((channel: string) => (channel === "save-file" ? of("/out/awft") : of({ current: 1, total: 1, data: "/out/awft.zip" })));
+            const { service } = createService(sendV2);
+
+            await service.exportZip({ BSVersion: "1.40.8", name: "Tournament" });
+
+            expect(sendV2).toHaveBeenCalledWith("save-file", expect.objectContaining({ filename: "1-40-8 Tournament sync.zip" }));
+            expect(sendV2).toHaveBeenCalledWith("sync-export-zip", { version: { BSVersion: "1.40.8", name: "Tournament" }, outPath: "/out/awft.zip" });
+        });
+
         it("does nothing when the save dialog is cancelled", async () => {
             const sendV2 = jest.fn((channel: string) => (channel === "save-file" ? of(null) : of(undefined)));
             const { service } = createService(sendV2);

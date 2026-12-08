@@ -469,15 +469,25 @@ export class InstanceSyncService {
         }
     }
 
+    /**
+     * Suggested export name, e.g. "1-40-8 Tournament sync.zip". No dots before ".zip": some Linux save dialogs
+     * (XDG portal) read "1.40.8 sync" as name "1.40" + extension and mangle it.
+     */
+    public static zipFileName(version: BSVersion): string {
+        const base = [version.BSVersion, version.name].filter(Boolean).join(" ");
+        return `${base.replace(/\./g, "-").replace(/[\\/:*?"<>|]/g, "_")} sync.zip`;
+    }
+
     /** Version menu → "Export sync zip…". */
     public async exportZip(version: BSVersion): Promise<void> {
-        const outPath = await lastValueFrom(this.ipc.sendV2("save-file", {
-            filename: `${version.name ?? version.BSVersion} sync`,
+        const chosen = await lastValueFrom(this.ipc.sendV2("save-file", {
+            filename: InstanceSyncService.zipFileName(version),
             filters: [{ name: "zip", extensions: ["zip"] }],
         })).catch((): string => null);
-        if (!outPath) {
+        if (!chosen) {
             return;
         }
+        const outPath = /\.zip$/i.test(chosen) ? chosen : `${chosen}.zip`;
         try {
             await this.run(this.ipc.sendV2("sync-export-zip", { version, outPath }), version);
             this.notifications.notifySuccess({ title: `${NOTIF}.zip-exported.title`, desc: `${NOTIF}.zip-exported.msg` });
