@@ -180,7 +180,7 @@ export interface IpcChannelMapping {
     /* ** instance-sync-ipcs ** */
     "sync-list-remote-instances": { request: { storeTarget: string }, response: InstanceIndexEntry[] };
     "sync-create-instance": { request: { version: BSVersion; storeTarget: string; name: string }, response: Progression<SyncManifest> };
-    "sync-link-existing": { request: { version: BSVersion; storeTarget: string; instanceId: string }, response: SyncStatus };
+    "sync-link-existing": { request: { version: BSVersion; storeTarget: string; instanceId: string }, response: Progression<SyncStatus> };
     "sync-pull-new-instance": { request: { storeTarget: string; instanceId: string }, response: Progression<BSVersion> };
     "sync-get-status": { request: BSVersion, response: SyncStatus };
     "sync-push": { request: BSVersion, response: Progression<SyncManifest> };
@@ -188,7 +188,7 @@ export interface IpcChannelMapping {
     "sync-resolve-conflict": { request: { version: BSVersion; keep: "local" | "remote"; allowShared?: boolean }, response: Progression<unknown> };
     "sync-get-launch-mode": { request: BSVersion, response: LaunchSyncMode | null };
     "sync-set-launch-mode": { request: { version: BSVersion; mode: LaunchSyncMode }, response: void };
-    "sync-describe-conflict": { request: BSVersion, response: ConflictReport };
+    "sync-describe-conflict": { request: BSVersion, response: Progression<ConflictReport> };
     "sync-unlink": { request: BSVersion, response: void };
     "sync-get-info": { request: BSVersion, response: SyncInfo };
     "sync-set-store-target": { request: { version: BSVersion; storeTarget: string }, response: void };

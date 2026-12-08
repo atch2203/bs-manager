@@ -13,6 +13,18 @@ export function fingerprint(files: ScannedFile[]): string {
         .filter(f => isContentPath(f.path))
         .map(f => `${f.path}\0${f.size}\0${Math.trunc(f.mtimeMs)}\n`)
         .sort();
+    return FINGERPRINT_PREFIX + crypto.createHash("sha256").update(lines.join("")).digest("hex");
+}
+
+/** Marks size+mtime fingerprints; older states stored a content-hash fingerprint (see legacyFingerprint). */
+export const FINGERPRINT_PREFIX = "v2:";
+
+/** The fingerprint format before 1.6.0-sync.2 (path + sha256): `files` must be hashed. */
+export function legacyFingerprint(files: ScannedFile[]): string {
+    const lines = files
+        .filter(f => isContentPath(f.path))
+        .map(f => `${f.path}\0${f.sha256}\n`)
+        .sort();
     return crypto.createHash("sha256").update(lines.join("")).digest("hex");
 }
 

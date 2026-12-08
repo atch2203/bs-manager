@@ -13,7 +13,7 @@ ipc.on("sync-create-instance", (args, reply) => {
 });
 
 ipc.on("sync-link-existing", (args, reply) => {
-    reply(from(getInstanceSyncService().linkExisting(args.version, { storeTarget: args.storeTarget, instanceId: args.instanceId })));
+    reply(getInstanceSyncService().linkExisting(args.version, { storeTarget: args.storeTarget, instanceId: args.instanceId }));
 });
 
 ipc.on("sync-pull-new-instance", (args, reply) => {
@@ -50,7 +50,7 @@ ipc.on("sync-set-launch-mode", (args, reply) => {
 });
 
 ipc.on("sync-describe-conflict", (version, reply) => {
-    reply(from(getInstanceSyncService().describeConflict(version)));
+    reply(getInstanceSyncService().describeConflict(version));
 });
 
 ipc.on("sync-unlink", (version, reply) => {

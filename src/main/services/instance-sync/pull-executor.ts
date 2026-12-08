@@ -1,6 +1,6 @@
 import path from "path";
 import log from "electron-log";
-import { stat, utimes } from "fs/promises";
+import { readdir, stat, utimes } from "fs/promises";
 import { copy, move, outputJson, pathExists, readJson, remove } from "fs-extra";
 import { Observable } from "rxjs";
 import { Progression } from "main/helpers/fs.helpers";
@@ -155,8 +155,17 @@ export class PullBackup {
  */
 async function copyKeepingTime(src: string, dest: string, opts: { dereference?: boolean } = {}): Promise<void> {
     await copy(src, dest, opts);
-    const st = await stat(src);
-    await utimes(dest, st.atimeMs / 1000, st.mtimeMs / 1000);
+    // Whole folders are tracked too (map folders): fix every file inside, not just the top path
+    const fixTimes = async (from: string, to: string): Promise<void> => {
+        const st = await stat(from);
+        if (st.isDirectory()) {
+            for (const entry of await readdir(from)) {
+                await fixTimes(path.join(from, entry), path.join(to, entry));
+            }
+        }
+        await utimes(to, st.atimeMs / 1000, st.mtimeMs / 1000);
+    };
+    await fixTimes(src, dest);
 }
 
 /** Undo a pull that crashed before it could roll back or finish. No-op if backupDir holds no journal. */
@@ -204,6 +213,8 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
             const backup = new PullBackup(root, args.backupDir);
             const missingUpstream: PullResult["missingUpstream"] = [];
 
+            // Mod changes are not covered by the file rollback: cancelling is only checked before and after them
+            throwIfCancelled(args.signal);
             try {
                 // 2. Mods first: uninstalling can delete files the remote ships as uploaded files, so files come after
                 if (plan.uninstallModIds.length) { await ports.uninstallMods(plan.uninstallModIds); }

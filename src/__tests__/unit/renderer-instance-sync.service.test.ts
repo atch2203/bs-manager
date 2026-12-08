@@ -101,7 +101,7 @@ describe("renderer InstanceSyncService", () => {
                     case "sync-pull": return opts.pullFails
                         ? throwError(() => new CustomError("x", "sync-upstream-unreachable"))
                         : of({ current: 1, total: 1, data: { version: pulled, manifest: {}, missingUpstream: [] } });
-                    case "sync-describe-conflict": return of(report);
+                    case "sync-describe-conflict": return of({ current: 1, total: 1, data: report });
                     default: return of({ current: 1, total: 1 });
                 }
             });

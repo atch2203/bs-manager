@@ -12,6 +12,8 @@ import { BsStore } from "shared/models/bs-store.enum";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { PullBackup, PullPorts } from "main/services/instance-sync/pull-executor";
 import { SyncManifest } from "main/services/instance-sync/sync-manifest.model";
+import { hashFiles, scanInstance } from "main/services/instance-sync/instance-scanner";
+import { fingerprint, legacyFingerprint } from "main/services/instance-sync/sync-status";
 
 jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
@@ -292,6 +294,19 @@ describe("InstanceSyncService", () => {
             expect(metadata.get(folderOf(data.version)).syncInstanceId).toBe(first.instanceId);
         });
 
+        it("upgrades a fingerprint saved in the old content-hash format", async () => {
+            const { data: first } = await create(v1408, "T");
+            const files = await scanInstance(folderOf(v1408), {});
+            await hashFiles(files, {});
+            deps.state.save({ ...deps.state.get(first.instanceId), lastSyncedFingerprint: legacyFingerprint(files) });
+
+            expect(await service.getStatus(v1408)).toBe("in-sync");
+            expect(deps.state.get(first.instanceId).lastSyncedFingerprint).toBe(fingerprint(files));
+
+            deps.state.save({ ...deps.state.get(first.instanceId), lastSyncedFingerprint: "0".repeat(64) });
+            expect(await service.getStatus(v1408)).toBe("local-changed");
+        });
+
         it("undoes an interrupted pull before the next operation (I5)", async () => {
             const { data: first } = await create(v1408, "T");
             const backup = new PullBackup(folderOf(v1408), path.join(versionsDir, ".sync-backups", first.instanceId, "pull-crashed"));
@@ -365,7 +380,7 @@ describe("InstanceSyncService", () => {
             await store.writeFile(first.instanceId, "UserData/cfg.json", other);
             await store.writeManifest({ ...first, revision: "r2", parentRevision: first.revision, files: { "UserData/cfg.json": { sha256: sha("remote edit"), size: 11 } } });
 
-            const report = await service.describeConflict(v1408);
+            const report = (await lastValueFrom(service.describeConflict(v1408))).data;
 
             expect(report.hasBase).toBe(true);
             expect(report.both.map(i => i.key)).toEqual(["file:UserData/cfg.json"]);
@@ -377,9 +392,9 @@ describe("InstanceSyncService", () => {
             installed.push(other);
             await put(other, "UserData/cfg.json", "different");
             await deps.versions.setVersionSyncInstanceId(v1408, null);
-            await service.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId });
+            await lastValueFrom(service.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId }));
 
-            const report = await service.describeConflict(other);
+            const report = (await lastValueFrom(service.describeConflict(other))).data;
 
             expect(report.hasBase).toBe(false);
             expect(report.both.map(i => i.key)).toEqual(["file:UserData/cfg.json"]);
@@ -416,7 +431,7 @@ describe("InstanceSyncService", () => {
             await put(other, "UserData/cfg.json", "v1");
             await deps.versions.setVersionSyncInstanceId(v1408, null);
 
-            expect(await service.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId })).toBe("in-sync");
+            expect((await lastValueFrom(service.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId }))).data).toBe("in-sync");
         });
 
         it("still reports a conflict when something differs", async () => {
@@ -426,7 +441,7 @@ describe("InstanceSyncService", () => {
             await put(other, "UserData/cfg.json", "different");
             await deps.versions.setVersionSyncInstanceId(v1408, null);
 
-            expect(await service.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId })).toBe("conflict");
+            expect((await lastValueFrom(service.linkExisting(other, { storeTarget: syncRoot, instanceId: first.instanceId }))).data).toBe("conflict");
         });
     });
 
@@ -488,7 +503,7 @@ describe("InstanceSyncService", () => {
             await writeFile(path.join(syncRoot, first.instanceId, "manifest (conflicted copy).json"), "{}");
             await put(v1408, "UserData/cfg.json", "local edit");
 
-            const report = await service.describeConflict(v1408);
+            const report = (await lastValueFrom(service.describeConflict(v1408))).data;
 
             expect(report.remoteChangedAt).toBe("2026-12-06T10:00:00.000Z");
             expect(report.remoteChangedByThisPc).toBe(false);

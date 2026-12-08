@@ -74,6 +74,12 @@ export class InstanceSyncService {
 
     /** Cancelled by the user at the shared-folders question: not an error. */
     private static readonly DECLINED: unique symbol = Symbol("declined");
+    /** The user pressed cancel on the progress bar. */
+    private static readonly CANCELLED: unique symbol = Symbol("cancelled");
+
+    private static isCancelled(e: unknown): boolean {
+        return (e as CustomError)?.code === "sync-cancelled";
+    }
 
     /**
      * Run `op` without touching shared folders; if the version uses some, ask once and retry with permission.
@@ -157,7 +163,14 @@ export class InstanceSyncService {
 
     /** Show what differs, let the user keep one side (or launch without syncing when allowed). */
     private async conflictFlow(version: BSVersion, allowLaunch: boolean): Promise<{ outcome: "resolved" | "launch" | "cancel"; version: BSVersion }> {
-        const report = await lastValueFrom(this.ipc.sendV2("sync-describe-conflict", version)).catch((): ConflictReport => null);
+        let report: ConflictReport = null;
+        try {
+            report = await this.run(this.ipc.sendV2("sync-describe-conflict", version), version);
+        } catch (e) {
+            if (InstanceSyncService.isCancelled(e)) {
+                return { outcome: "cancel", version };
+            }
+        }
         const res = await this.modals.openModal(SyncConflictModal, { data: { version, report, allowLaunch } });
         if (res.exitCode !== ModalExitCode.COMPLETED) {
             return { outcome: "cancel", version };
@@ -182,6 +195,9 @@ export class InstanceSyncService {
                 }
                 this.notifyDeclinedShared();
                 return { outcome: "launch", version };
+            }
+            if (InstanceSyncService.isCancelled(e)) {
+                return { outcome: "cancel", version };
             }
             logRenderError("Resolving sync conflict failed", e);
             this.notifications.notifyError({ title: `${NOTIF}.error.title`, desc: `${NOTIF}.error.msg` });
@@ -240,6 +256,9 @@ export class InstanceSyncService {
                     }
                 }
                 const pulled = await this.pullOrDecline(version);
+                if (pulled === InstanceSyncService.CANCELLED) {
+                    return { launch: false, version };
+                }
                 if (pulled === InstanceSyncService.DECLINED) {
                     this.notifyDeclinedShared();
                     return go();
@@ -532,11 +551,11 @@ export class InstanceSyncService {
 
     public async pull(version: BSVersion): Promise<BSVersion | null> {
         const result = await this.pullOrDecline(version);
-        return result === InstanceSyncService.DECLINED ? null : result;
+        return typeof result === "symbol" ? null : result;
     }
 
     /** Like pull, but tells a declined shared-folders question apart from a failure. */
-    private async pullOrDecline(version: BSVersion): Promise<BSVersion | null | typeof InstanceSyncService.DECLINED> {
+    private async pullOrDecline(version: BSVersion): Promise<BSVersion | null | typeof InstanceSyncService.DECLINED | typeof InstanceSyncService.CANCELLED> {
         try {
             const outcome = await this.withSharedConsent(version, allowShared => this.run(
                 this.ipc.sendV2("sync-pull", allowShared ? { version, allowShared } : { version }),
@@ -551,6 +570,9 @@ export class InstanceSyncService {
         } catch (e) {
             if (e === InstanceSyncService.DECLINED) {
                 return InstanceSyncService.DECLINED;
+            }
+            if (InstanceSyncService.isCancelled(e)) {
+                return InstanceSyncService.CANCELLED;
             }
             await this.handleError(version, e);
             return null;
@@ -571,7 +593,7 @@ export class InstanceSyncService {
                     this.notifications.notifySuccess({ title: `${NOTIF}.pushed.title`, desc: `${NOTIF}.pushed.msg` });
                     return version;
                 case "link": {
-                    const status = await lastValueFrom(this.ipc.sendV2("sync-link-existing", { version, storeTarget: choice.storeTarget, instanceId: choice.instanceId }));
+                    const status = await this.run(this.ipc.sendV2("sync-link-existing", { version, storeTarget: choice.storeTarget, instanceId: choice.instanceId }), version);
                     if (status === "conflict") {
                         await this.resolveConflictFlow(version);
                     }

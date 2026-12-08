@@ -8,7 +8,7 @@ import { Progression } from "main/helpers/fs.helpers";
 import { BSVersion, BSVersionMetadata } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { classifyInstance, FetchableResolvers } from "./content-classifier";
-import { createJsonHashCache, ScannedFile, scanInstance } from "./instance-scanner";
+import { createJsonHashCache, hashFiles, ScannedFile, scanInstance } from "./instance-scanner";
 import { findNotReady, PullPorts, PullResult, recoverInterruptedPull, runPull } from "./pull-executor";
 import { phaseReporter, runPush } from "./push-executor";
 import { RemoteStillSyncingError, throwIfCancelled } from "./sync-errors";
@@ -16,7 +16,7 @@ import { buildConflictReport, ConflictReport } from "./conflict-report";
 import { InstanceIndex, InstanceIndexEntry, LaunchSyncMode, ManifestContent, ManifestGame, SyncInfo, SyncManifest, SyncStatus } from "./sync-manifest.model";
 import { CONTENT_ROOTS, isContentPath } from "./sync-scope";
 import { InstanceSyncState, SyncStateRepository } from "./sync-state.repository";
-import { computeSyncStatus, fingerprint } from "./sync-status";
+import { computeSyncStatus, fingerprint, FINGERPRINT_PREFIX, legacyFingerprint } from "./sync-status";
 import { SyncStore } from "./sync-store.interface";
 import { FolderSyncStore } from "./folder-sync-store";
 import { parseTarget } from "./sync-target";
@@ -307,6 +307,27 @@ export class InstanceSyncService {
         this.deps.state.save({ ...state, lastSyncedRevision: revision, lastSyncedFingerprint: fingerprint(files), missingUpstream, lastSyncedAt: new Date().toISOString() });
     }
 
+    /**
+     * States saved before size+mtime fingerprints hold a content-hash fingerprint: check it once the old way
+     * (hashing content files) and, if nothing changed, store the new fingerprint so later checks stay fast.
+     */
+    private async upgradeFingerprint(state: InstanceSyncState, files: ScannedFile[]): Promise<InstanceSyncState> {
+        const stored = state.lastSyncedFingerprint;
+        if (!stored || stored.startsWith(FINGERPRINT_PREFIX)) {
+            return state;
+        }
+        const content = files.filter(f => isContentPath(f.path));
+        const cache = await createJsonHashCache(this.deps.hashCachePath(state.instanceId));
+        await hashFiles(content, { cache });
+        await cache.save().catch((): void => undefined);
+        if (legacyFingerprint(content) !== stored) {
+            return state; // really changed: stays "local-changed" until the next sync
+        }
+        const upgraded = { ...state, lastSyncedFingerprint: fingerprint(files) };
+        this.deps.state.save(upgraded);
+        return upgraded;
+    }
+
     private backupRoot(instanceId: string): string {
         return path.join(this.deps.versionsDirectory(), ".sync-backups", instanceId);
     }
@@ -365,7 +386,8 @@ export class InstanceSyncService {
             this.scan(link.root, link.state),
             link.store.findConflictCopies(link.instanceId),
         ]);
-        return computeSyncStatus({ localFingerprint: fingerprint(files), state: link.state, remoteRevision: remote?.revision ?? null, conflictCopies });
+        const state = await this.upgradeFingerprint(link.state, files);
+        return computeSyncStatus({ localFingerprint: fingerprint(files), state, remoteRevision: remote?.revision ?? null, conflictCopies });
     }
 
     /** Clone an installed version of the manifest's game version under a free name derived from the instance name. */
@@ -458,7 +480,11 @@ export class InstanceSyncService {
         });
     }
 
-    public async linkExisting(version: BSVersion, opts: { storeTarget: string; instanceId: string }): Promise<SyncStatus> {
+    public linkExisting(version: BSVersion, opts: { storeTarget: string; instanceId: string }): Observable<Progression<SyncStatus>> {
+        return this.cancellable(version, op => this.linkExistingNow(version, opts, op));
+    }
+
+    private async linkExistingNow(version: BSVersion, opts: { storeTarget: string; instanceId: string }, op: Op): Promise<SyncStatus> {
         this.assertSyncable(version);
         const remote = await this.requireRemote(this.deps.createStore(opts.storeTarget), opts.instanceId);
         await this.deps.versions.setVersionSyncInstanceId(version, opts.instanceId);
@@ -468,7 +494,7 @@ export class InstanceSyncService {
         // Same content on both sides: start in sync instead of asking which side to keep
         const link = await this.linked(version);
         const files = await this.scan(link.root, state);
-        const local = await this.classify(version, link.root, files, link.instanceId);
+        const local = await this.classify(version, link.root, files, link.instanceId, op);
         if (buildConflictReport(null, local, remote).both.length === 0) {
             this.markSynced(state, remote.revision, files);
         }
@@ -512,8 +538,7 @@ export class InstanceSyncService {
             cache,
             carryForward: this.carryForward(link.state, carryFrom),
             signal: op.signal,
-        }), op.outer);
-        await cache.save();
+        }), op.outer).finally(() => cache.save().catch((): void => undefined));
         this.markSynced(link.state, manifest.revision, await this.scan(link.root, link.state));
         await link.store.pruneHistory(link.instanceId, KEEP_REVISIONS).catch((): void => undefined);
         return manifest;
@@ -692,7 +717,11 @@ export class InstanceSyncService {
     }
 
     /** Information-only list of what differs, relative to the last revision both sides agreed on. */
-    public async describeConflict(version: BSVersion): Promise<ConflictReport> {
+    public describeConflict(version: BSVersion): Observable<Progression<ConflictReport>> {
+        return this.cancellable(version, op => this.describeConflictNow(version, op));
+    }
+
+    private async describeConflictNow(version: BSVersion, op: Op): Promise<ConflictReport> {
         const link = await this.linked(version);
         const remote = await this.requireRemote(link.store, link.instanceId);
         const lastSynced = link.state.lastSyncedRevision;
@@ -700,7 +729,7 @@ export class InstanceSyncService {
         if (lastSynced) {
             base = lastSynced === remote.revision ? remote : await link.store.readHistoryManifest(link.instanceId, lastSynced).catch((): null => null);
         }
-        const local = await this.classify(version, link.root, await this.scan(link.root, link.state), link.instanceId);
+        const local = await this.classify(version, link.root, await this.scan(link.root, link.state), link.instanceId, op);
         const copies = await link.store.findConflictCopies(link.instanceId).catch((): string[] => []);
         return {
             ...buildConflictReport(base, local, remote),

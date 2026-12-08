@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
 import { lastValueFrom } from "rxjs";
@@ -263,5 +263,26 @@ describe("runPull", () => {
         });
 
         expect(events.filter(e => e.extra?.phase === "download").at(-1).extra).toEqual({ phase: "download", done: 8, total: 8, unit: "bytes" });
+    });
+});
+
+describe("PullBackup", () => {
+    it("restores files inside a tracked folder with their original modification times", async () => {
+        const dir = await mkdtemp(path.join(os.tmpdir(), "bsm-backup-"));
+        const root = path.join(dir, "root");
+        const song = path.join(root, "CustomLevels", "map", "song.ogg");
+        await mkdir(path.dirname(song), { recursive: true });
+        await writeFile(song, "original");
+        const before = (await stat(song)).mtimeMs;
+
+        const backup = new PullBackup(root, path.join(dir, "backup"));
+        await backup.track("CustomLevels/map");
+        await rm(path.join(root, "CustomLevels", "map"), { recursive: true });
+        await new Promise(resolve => { setTimeout(resolve, 20); });
+        await backup.restore();
+
+        expect(await readFile(song, "utf-8")).toBe("original");
+        expect(Math.trunc((await stat(song)).mtimeMs)).toBe(Math.trunc(before));
+        await rm(dir, { recursive: true, force: true });
     });
 });
