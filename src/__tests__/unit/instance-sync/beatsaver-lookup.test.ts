@@ -66,4 +66,11 @@ describe("lookupBeatSaverHashes", () => {
 
         expect(known.size).toBe(0);
     });
+
+    it("reports batches done", async () => {
+        const events: [number, number][] = [];
+        await lookupBeatSaverHashes(Array.from({ length: 120 }, (_, i) => `h${i}`), async () => ({}), { retryDelaysMs: [], onProgress: (d, t) => events.push([d, t]) });
+
+        expect(events).toEqual([[0, 3], [1, 3], [2, 3], [3, 3]]);
+    });
 });

@@ -1,4 +1,5 @@
 import { CustomError } from "shared/models/exceptions/custom-error.class";
+import { throwIfCancelled } from "./sync-errors";
 
 const BATCH_SIZE = 50;
 const DEFAULT_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
@@ -39,12 +40,19 @@ function evenBatches<T>(items: T[]): T[][] {
  * parallel requests gets rate limited) and failures are retried; if BeatSaver still cannot answer, this
  * throws instead of reporting maps as unknown (which would upload every map).
  */
-export async function lookupBeatSaverHashes(hashes: string[], fetchBatch: FetchBatch, opts: { retryDelaysMs?: number[] } = {}): Promise<Set<string>> {
+export async function lookupBeatSaverHashes(
+    hashes: string[],
+    fetchBatch: FetchBatch,
+    opts: { retryDelaysMs?: number[]; onProgress?: (batchesDone: number, batchesTotal: number) => void; signal?: AbortSignal } = {},
+): Promise<Set<string>> {
     const delays = opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
     const wanted = [...new Set(hashes.map(h => h.toLowerCase()))];
     const known = new Set<string>();
 
-    for (const batch of evenBatches(wanted)) {
+    const batches = evenBatches(wanted);
+    opts.onProgress?.(0, batches.length);
+    for (const [index, batch] of batches.entries()) {
+        throwIfCancelled(opts.signal);
         let result: Awaited<ReturnType<FetchBatch>> | null = null;
         for (let attempt = 0; ; attempt++) {
             try {
@@ -71,6 +79,7 @@ export async function lookupBeatSaverHashes(hashes: string[], fetchBatch: FetchB
                 known.add(hash);
             }
         }
+        opts.onProgress?.(index + 1, batches.length);
     }
     return known;
 }

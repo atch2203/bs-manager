@@ -10,10 +10,10 @@ import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { classifyInstance, FetchableResolvers } from "./content-classifier";
 import { createJsonHashCache, ScannedFile, scanInstance } from "./instance-scanner";
 import { findNotReady, PullPorts, PullResult, recoverInterruptedPull, runPull } from "./pull-executor";
-import { runPush } from "./push-executor";
-import { RemoteStillSyncingError } from "./sync-errors";
+import { phaseReporter, runPush } from "./push-executor";
+import { RemoteStillSyncingError, throwIfCancelled } from "./sync-errors";
 import { buildConflictReport, ConflictReport } from "./conflict-report";
-import { InstanceIndex, InstanceIndexEntry, LaunchSyncMode, ManifestGame, SyncInfo, SyncManifest, SyncStatus } from "./sync-manifest.model";
+import { InstanceIndex, InstanceIndexEntry, LaunchSyncMode, ManifestContent, ManifestGame, SyncInfo, SyncManifest, SyncStatus } from "./sync-manifest.model";
 import { CONTENT_ROOTS, isContentPath } from "./sync-scope";
 import { InstanceSyncState, SyncStateRepository } from "./sync-state.repository";
 import { computeSyncStatus, fingerprint } from "./sync-status";
@@ -39,7 +39,7 @@ export interface InstanceSyncDeps {
     hashCachePath(instanceId: string): string;
     /** Zip helpers (Archive / BsmZipExtractor in production). */
     zip: {
-        create(srcDir: string, outPath: string): Promise<void>;
+        create(srcDir: string, outPath: string, onProgress?: (bytesDone: number, bytesTotal: number) => void, signal?: AbortSignal): Promise<void>;
         /** `only` limits extraction to the entry names it accepts (forward slashes). */
         extract(zipPath: string, destDir: string, only?: (entryName: string) => boolean): Promise<void>;
     };
@@ -78,6 +78,12 @@ const DEFAULT_CLONE_COLOR = "#808080";
 /** Revisions kept in the sync folder's history/, and conflict backups kept per instance on this PC. */
 export const KEEP_REVISIONS = 10;
 const MAX_NAME_ATTEMPTS = 20;
+
+/** A running operation: where its progress goes, and what cancels it. */
+interface Op {
+    outer: Subscriber<Progression<unknown>>;
+    signal?: AbortSignal;
+}
 
 interface Linked {
     instanceId: string;
@@ -143,6 +149,8 @@ async function linkedContentRoots(root: string): Promise<string[]> {
 export class InstanceSyncService {
     /** Per-instance queue: push/pull/move on one instance never overlap (each has its own Drive listing cache). */
     private readonly locks = new Map<string, Promise<unknown>>();
+    /** Running operations by cancel key. */
+    private readonly running = new Map<string, Set<AbortController>>();
 
     constructor(private readonly deps: InstanceSyncDeps) {}
 
@@ -153,6 +161,37 @@ export class InstanceSyncService {
         this.locks.set(instanceId, settled);
         settled.then(() => { if (this.locks.get(instanceId) === settled) { this.locks.delete(instanceId); } });
         return run;
+    }
+
+    /** Like asProgress, with an AbortSignal that cancel() for the same version (or null) triggers. */
+    private cancellable<T>(version: BSVersion | null, work: (op: Op) => Promise<T>): Observable<Progression<T>> {
+        return asProgress<T>(async subscriber => {
+            const key = InstanceSyncService.cancelKey(version);
+            const controller = new AbortController();
+            const running = this.running.get(key) ?? new Set<AbortController>();
+            running.add(controller);
+            this.running.set(key, running);
+            try {
+                return await work({ outer: subscriber, signal: controller.signal });
+            } finally {
+                running.delete(controller);
+                if (!running.size) { this.running.delete(key); }
+            }
+        });
+    }
+
+    private static cancelKey(version: BSVersion | null): string {
+        return version ? `${version.BSVersion}\0${version.name ?? ""}` : "";
+    }
+
+    /**
+     * Cancel what is running for `version` (null: zip imports and new-instance pulls).
+     * Pushes stop before the manifest is written; pulls roll back; exports remove the partial zip.
+     */
+    public cancel(version: BSVersion | null): void {
+        for (const controller of this.running.get(InstanceSyncService.cancelKey(version)) ?? []) {
+            controller.abort();
+        }
     }
 
     private assertSyncable(version: BSVersion): void {
@@ -249,11 +288,19 @@ export class InstanceSyncService {
         }
     }
 
-    private async scan(root: string, state: InstanceSyncState): Promise<ScannedFile[]> {
-        const cache = await createJsonHashCache(this.deps.hashCachePath(state.instanceId));
-        const files = await scanInstance(root, { extraExcludes: state.extraExcludes, cache });
-        await cache.save();
-        return files;
+    /** List files only (no hashing): enough for status fingerprints and backups. */
+    private scan(root: string, state: InstanceSyncState): Promise<ScannedFile[]> {
+        return scanInstance(root, { extraExcludes: state.extraExcludes });
+    }
+
+    /** Split `files` into references and files to upload, hashing only the latter (through the hash cache). */
+    private async classify(version: BSVersion, root: string, files: ScannedFile[], cacheId: string, op?: Op): Promise<ManifestContent> {
+        const cache = await createJsonHashCache(this.deps.hashCachePath(cacheId));
+        try {
+            return await classifyInstance(files, this.deps.createResolvers(version, root), { cache, report: op && phaseReporter(op.outer), signal: op?.signal });
+        } finally {
+            await cache.save().catch((): void => undefined);
+        }
     }
 
     private markSynced(state: InstanceSyncState, revision: string, files: ScannedFile[], missingUpstream = state.missingUpstream): void {
@@ -342,11 +389,10 @@ export class InstanceSyncService {
         throw new CustomError("No free folder name for the instance", "VersionAlreadExist");
     }
 
-    private async pullInto(version: BSVersion, link: Linked, remote: SyncManifest, outer: Subscriber<Progression<unknown>>, allowShared = false): Promise<PullOutcome> {
+    private async pullInto(version: BSVersion, link: Linked, remote: SyncManifest, op: Op, allowShared = false): Promise<PullOutcome> {
         await this.recoverInterruptedPulls(link.instanceId);
         const shared = await this.checkLinkedContent(link.root, allowShared);
-        const files = await this.scan(link.root, link.state);
-        const local = await classifyInstance(files, this.deps.createResolvers(version, link.root));
+        const local = await this.classify(version, link.root, await this.scan(link.root, link.state), link.instanceId, op);
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
         const result = await forward(runPull({
             store: link.store,
@@ -356,7 +402,8 @@ export class InstanceSyncService {
             ports: await this.deps.createPorts(version),
             backupDir: path.join(this.backupRoot(link.instanceId), `pull-${stamp}`),
             keepBackupDir: shared ? this.sharedBackupDir(link.instanceId) : undefined,
-        }), outer);
+            signal: op.signal,
+        }), op.outer);
         if (shared) {
             await this.pruneLocalBackups(link.instanceId);
         }
@@ -387,10 +434,10 @@ export class InstanceSyncService {
     }
 
     /** Clone a folder for `remote`, pull into it, and only then point the instance link at it. */
-    private async pullIntoNewFolder(remote: SyncManifest, state: InstanceSyncState, store: SyncStore, outer: Subscriber<Progression<unknown>>): Promise<PullOutcome> {
+    private async pullIntoNewFolder(remote: SyncManifest, state: InstanceSyncState, store: SyncStore, op: Op): Promise<PullOutcome> {
         const version = await this.cloneForInstance(remote);
         const link: Linked = { instanceId: state.instanceId, state, store, root: await this.deps.versions.getVersionPath(version) };
-        return this.pullInto(version, link, remote, outer).catch(async e => {
+        return this.pullInto(version, link, remote, op).catch(async e => {
             // Never leave a half-filled copy of the game behind
             await this.deps.versions.deleteVersion(version).catch((): void => undefined);
             throw e;
@@ -402,12 +449,12 @@ export class InstanceSyncService {
     }
 
     public createInstance(version: BSVersion, opts: { storeTarget: string; name: string }): Observable<Progression<SyncManifest>> {
-        return asProgress(async subscriber => {
+        return this.cancellable(version, async op => {
             this.assertSyncable(version);
             const instanceId = crypto.randomUUID();
             await this.deps.versions.setVersionSyncInstanceId(version, instanceId);
             this.deps.state.save(this.freshState(instanceId, opts.storeTarget, opts.name));
-            return this.pushLinked(version, await this.linked(version), opts.name, null, subscriber);
+            return this.pushLinked(version, await this.linked(version), opts.name, null, op);
         });
     }
 
@@ -421,7 +468,7 @@ export class InstanceSyncService {
         // Same content on both sides: start in sync instead of asking which side to keep
         const link = await this.linked(version);
         const files = await this.scan(link.root, state);
-        const local = await classifyInstance(files, this.deps.createResolvers(version, link.root));
+        const local = await this.classify(version, link.root, files, link.instanceId);
         if (buildConflictReport(null, local, remote).both.length === 0) {
             this.markSynced(state, remote.revision, files);
         }
@@ -429,11 +476,11 @@ export class InstanceSyncService {
     }
 
     public pullNewInstance(opts: { storeTarget: string; instanceId: string }): Observable<Progression<BSVersion>> {
-        return asProgress(async subscriber => {
+        return this.cancellable(null, async op => {
             const store = this.deps.createStore(opts.storeTarget);
             const remote = await this.requireRemote(store, opts.instanceId);
             const state = this.freshState(opts.instanceId, opts.storeTarget, remote.name);
-            const outcome = await this.pullIntoNewFolder(remote, state, store, subscriber);
+            const outcome = await this.pullIntoNewFolder(remote, state, store, op);
             await this.deps.versions.setVersionSyncInstanceId(outcome.version, opts.instanceId);
             if (!this.deps.state.get(opts.instanceId)) { this.deps.state.save(state); }
             return outcome.version;
@@ -445,7 +492,7 @@ export class InstanceSyncService {
     }
 
     /** `carryFrom` supplies missing-upstream references when it is not `previous` (e.g. moving to a new target). */
-    private async pushLinked(version: BSVersion, link: Linked, name: string | null, previous: SyncManifest | null, outer: Subscriber<Progression<unknown>>, carryFrom: SyncManifest | null = previous): Promise<SyncManifest> {
+    private async pushLinked(version: BSVersion, link: Linked, name: string | null, previous: SyncManifest | null, op: Op, carryFrom: SyncManifest | null = previous): Promise<SyncManifest> {
         if (previous) {
             // Never archive or overwrite a revision whose files have not fully arrived
             const notReady = await findNotReady(link.store, link.instanceId, previous.files, undefined, previous.revision);
@@ -464,7 +511,8 @@ export class InstanceSyncService {
             extraExcludes: link.state.extraExcludes,
             cache,
             carryForward: this.carryForward(link.state, carryFrom),
-        }), outer);
+            signal: op.signal,
+        }), op.outer);
         await cache.save();
         this.markSynced(link.state, manifest.revision, await this.scan(link.root, link.state));
         await link.store.pruneHistory(link.instanceId, KEEP_REVISIONS).catch((): void => undefined);
@@ -486,7 +534,7 @@ export class InstanceSyncService {
     }
 
     public push(version: BSVersion, force = false): Observable<Progression<SyncManifest>> {
-        return asProgress(async subscriber => {
+        return this.cancellable(version, async op => {
             const { instanceId } = await this.linked(version, false);
             return this.exclusive(instanceId, async () => {
             const link = await this.linked(version);
@@ -500,14 +548,14 @@ export class InstanceSyncService {
                     throw new CustomError(`Cannot push: ${status}`, "sync-conflict", { status });
                 }
             }
-            return this.pushLinked(version, link, null, await link.store.readManifest(link.instanceId), subscriber);
+            return this.pushLinked(version, link, null, await link.store.readManifest(link.instanceId), op);
             });
         });
     }
 
     public pull(version: BSVersion, opts: { force?: boolean; allowShared?: boolean } = {}): Observable<Progression<PullOutcome>> {
         const { force = false, allowShared = false } = opts;
-        return asProgress(async subscriber => {
+        return this.cancellable(version, async op => {
             const { instanceId } = await this.linked(version, false);
             return this.exclusive(instanceId, async () => {
             const link = await this.linked(version);
@@ -527,11 +575,11 @@ export class InstanceSyncService {
             const remote = await this.requireRemote(link.store, link.instanceId);
 
             if (remote.game.version === version.BSVersion) {
-                return this.pullInto(version, link, remote, subscriber, allowShared);
+                return this.pullInto(version, link, remote, op, allowShared);
             }
 
             // Game version changed on the other PC: new folder for the new version; link moves only on success
-            const outcome = await this.pullIntoNewFolder(remote, link.state, link.store, subscriber);
+            const outcome = await this.pullIntoNewFolder(remote, link.state, link.store, op);
             await this.deps.versions.setVersionSyncInstanceId(version, null);
             await this.deps.versions.setVersionSyncInstanceId(outcome.version, link.instanceId);
             return outcome;
@@ -561,7 +609,7 @@ export class InstanceSyncService {
      * then sync with that target from now on. Other PCs re-point with "Change folder". The old target is not touched.
      */
     public moveToTarget(version: BSVersion, storeTarget: string): Observable<Progression<SyncManifest>> {
-        return asProgress(async subscriber => {
+        return this.cancellable(version, async op => {
             const { instanceId } = await this.linked(version, false);
             return this.exclusive(instanceId, async () => {
             const link = await this.linked(version);
@@ -582,7 +630,7 @@ export class InstanceSyncService {
             }
             const oldManifest = await link.store.readManifest(link.instanceId);
             const moved: Linked = { ...link, store: target, state: { ...link.state, ...this.targetFields(storeTarget) } };
-            return this.pushLinked(version, moved, oldManifest?.name ?? null, null, subscriber, oldManifest);
+            return this.pushLinked(version, moved, oldManifest?.name ?? null, null, op, oldManifest);
             });
         });
     }
@@ -652,7 +700,7 @@ export class InstanceSyncService {
         if (lastSynced) {
             base = lastSynced === remote.revision ? remote : await link.store.readHistoryManifest(link.instanceId, lastSynced).catch((): null => null);
         }
-        const local = await classifyInstance(await this.scan(link.root, link.state), this.deps.createResolvers(version, link.root));
+        const local = await this.classify(version, link.root, await this.scan(link.root, link.state), link.instanceId);
         const copies = await link.store.findConflictCopies(link.instanceId).catch((): string[] => []);
         return {
             ...buildConflictReport(base, local, remote),
@@ -709,10 +757,10 @@ export class InstanceSyncService {
     }
 
     /** Pull `remote` into `version` without recording it as a sync (the zip is not the sync folder). */
-    private async pullOnce(version: BSVersion, root: string, store: SyncStore, remote: SyncManifest, outer: Subscriber<Progression<unknown>>, allowShared = false): Promise<PullResult> {
+    private async pullOnce(version: BSVersion, root: string, store: SyncStore, remote: SyncManifest, op: Op, allowShared = false): Promise<PullResult> {
         const shared = await this.checkLinkedContent(root, allowShared);
         const scanState = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
-        const local = await classifyInstance(await this.scan(root, scanState), this.deps.createResolvers(version, root));
+        const local = await this.classify(version, root, await this.scan(root, scanState), remote.instanceId, op);
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
         const result = await forward(runPull({
             store,
@@ -722,7 +770,8 @@ export class InstanceSyncService {
             ports: await this.deps.createPorts(version),
             backupDir: path.join(this.backupRoot(remote.instanceId), `pull-${stamp}`),
             keepBackupDir: shared ? this.sharedBackupDir(remote.instanceId) : undefined,
-        }), outer);
+            signal: op.signal,
+        }), op.outer);
         if (shared) {
             await this.pruneLocalBackups(remote.instanceId);
         }
@@ -730,7 +779,7 @@ export class InstanceSyncService {
     }
 
     public exportZip(version: BSVersion, outPath: string): Observable<Progression<string>> {
-        return asProgress(async subscriber => {
+        return this.cancellable(version, async op => {
             this.assertSyncable(version);
             const metadata = await this.deps.versions.getAllVersionMetadata(version);
             const state = metadata?.syncInstanceId ? this.deps.state.get(metadata.syncInstanceId) : null;
@@ -740,7 +789,9 @@ export class InstanceSyncService {
 
             // Keep references a previous pull could not download, as a normal push does
             const previous = state ? await this.deps.createStore(state.storeTarget).readManifest(instanceId).catch((): null => null) : null;
-            const cache = state ? await createJsonHashCache(this.deps.hashCachePath(instanceId)) : undefined;
+            // Unlinked versions get a cache keyed by their folder, so a second export skips hashing too
+            const cacheId = state ? instanceId : `version-${crypto.createHash("sha1").update(root).digest("hex")}`;
+            const cache = await createJsonHashCache(this.deps.hashCachePath(cacheId));
 
             return this.withTempDir(async dir => {
                 await forward(runPush({
@@ -754,10 +805,11 @@ export class InstanceSyncService {
                     extraExcludes: state?.extraExcludes ?? [],
                     cache,
                     carryForward: state ? this.carryForward(state, previous) : undefined,
-                }), subscriber);
-                await cache?.save();
+                    signal: op.signal,
+                }), op.outer).finally(() => cache.save().catch((): void => undefined));
+                const report = phaseReporter(op.outer);
                 try {
-                    await this.deps.zip.create(dir, outPath);
+                    await this.deps.zip.create(dir, outPath, (done, total) => report("zip", done, total, "bytes"), op.signal);
                 } catch (e) {
                     await rm(outPath, { force: true });
                     throw e;
@@ -786,7 +838,7 @@ export class InstanceSyncService {
 
     /** "new": clone a version for the instance and fill it. "update": replace the linked version's content (backed up first). */
     public importZip(opts: { zipPath: string; mode: "new" | "update"; allowShared?: boolean }): Observable<Progression<ZipImportOutcome>> {
-        return asProgress(async subscriber => this.withTempDir(async dir => {
+        return this.cancellable(null, async op => this.withTempDir(async dir => {
             const { store, remote } = await this.openZip(opts.zipPath, dir);
             const missing = await findNotReady(store, remote.instanceId, remote.files, undefined, remote.revision);
             if (missing.length) {
@@ -797,7 +849,7 @@ export class InstanceSyncService {
                 const version = await this.cloneForInstance(remote);
                 try {
                     await this.deps.versions.setVersionSyncInstanceId(version, null);
-                    const result = await this.pullOnce(version, await this.deps.versions.getVersionPath(version), store, remote, subscriber);
+                    const result = await this.pullOnce(version, await this.deps.versions.getVersionPath(version), store, remote, op);
                     return { version, missingUpstream: result.missingUpstream };
                 } catch (e) {
                     await this.deps.versions.deleteVersion(version).catch((): void => undefined);
@@ -823,16 +875,17 @@ export class InstanceSyncService {
             const stamp = new Date().toISOString().replace(/[:.]/g, "-");
             const backupDir = path.join(this.backupRoot(remote.instanceId), stamp);
             for (const f of (await this.scan(root, state)).filter(file => isContentPath(file.path))) {
+                throwIfCancelled(op.signal);
                 await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
             }
             await this.pruneLocalBackups(remote.instanceId);
-            const result = await this.pullOnce(version, root, store, remote, subscriber, opts.allowShared);
+            const result = await this.pullOnce(version, root, store, remote, op, opts.allowShared);
             return { version, missingUpstream: result.missingUpstream };
         }));
     }
 
     public resolveConflict(version: BSVersion, keep: "local" | "remote", opts: { allowShared?: boolean } = {}): Observable<Progression<unknown>> {
-        return asProgress(async subscriber => {
+        return this.cancellable(version, async ({ outer: subscriber, signal }) => {
             const link = await this.linked(version);
             if (keep === "remote") {
                 // Ask about shared folders before backing anything up, so declining changes nothing
@@ -845,6 +898,7 @@ export class InstanceSyncService {
                 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
                 const backupDir = path.join(this.backupRoot(link.instanceId), stamp);
                 for (const f of (await this.scan(link.root, link.state)).filter(file => isContentPath(file.path))) {
+                    throwIfCancelled(signal);
                     await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
                 }
                 await this.pruneLocalBackups(link.instanceId);

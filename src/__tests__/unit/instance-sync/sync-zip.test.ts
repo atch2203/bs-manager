@@ -87,4 +87,53 @@ describe("sync zip helpers", () => {
 
         expect(await pathExists(path.join(base, "evil.txt"))).toBe(false);
     });
+
+    it("reports zip writing progress in bytes", async () => {
+        const src = path.join(base, "src");
+        await mkdir(path.join(src, "inst"), { recursive: true });
+        await writeFile(path.join(src, "inst", "a.bin"), Buffer.alloc(200_000, 1));
+        const events: [number, number][] = [];
+
+        await createSyncZip(src, path.join(base, "out.zip"), (done, total) => events.push([done, total]));
+
+        expect(events.length).toBeGreaterThan(0);
+        // archiver also counts directory entries' stat size, so the total is a little over the file bytes
+        const [done, total] = events.at(-1);
+        expect(done).toBe(total);
+        expect(total).toBeGreaterThanOrEqual(200_000);
+    });
+
+    it("stores already-compressed files without recompressing them", async () => {
+        const src = path.join(base, "src");
+        await mkdir(src, { recursive: true });
+        await writeFile(path.join(src, "song.ogg"), Buffer.alloc(10_000, 7));
+        await writeFile(path.join(src, "cfg.json"), Buffer.alloc(10_000, 7));
+        const zip = path.join(base, "out.zip");
+
+        await createSyncZip(src, zip);
+
+        const yauzl = await import("yauzl");
+        const methods = await new Promise<Record<string, number>>((resolve, reject) => {
+            yauzl.open(zip, { lazyEntries: true }, (err, z) => {
+                if (err) { reject(err); return; }
+                const found: Record<string, number> = {};
+                z.on("entry", e => { found[e.fileName] = e.compressionMethod; z.readEntry(); });
+                z.on("end", () => resolve(found));
+                z.readEntry();
+            });
+        });
+        expect(methods["song.ogg"]).toBe(0);
+        expect(methods["cfg.json"]).toBe(8);
+    });
+
+    it("can be cancelled and leaves no file behind", async () => {
+        const src = path.join(base, "src");
+        await mkdir(src, { recursive: true });
+        await writeFile(path.join(src, "a.bin"), Buffer.alloc(100_000, 1));
+        const abort = new AbortController();
+        abort.abort();
+
+        await expect(createSyncZip(src, path.join(base, "out.zip"), undefined, abort.signal)).rejects.toMatchObject({ code: "sync-cancelled" });
+        expect(await pathExists(path.join(base, "out.zip"))).toBe(false);
+    });
 });

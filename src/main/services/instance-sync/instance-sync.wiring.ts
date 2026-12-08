@@ -152,7 +152,7 @@ function createDefaultDeps(): InstanceSyncDeps {
             },
             maps: {
                 hashForFolder: async folder => (await maps.loadMapInfoFromPath(folder))?.hash,
-                findOnBeatSaver: hashes => lookupBeatSaverHashes(hashes, batch => beatSaverApi.getMapsDetailsByHashs(batch)),
+                findOnBeatSaver: (hashes, opts) => lookupBeatSaverHashes(hashes, batch => beatSaverApi.getMapsDetailsByHashs(batch), opts),
             },
             models: {
                 existsOnModelSaber: async md5 => !!(await modelSaber.getModelByHash(md5)),

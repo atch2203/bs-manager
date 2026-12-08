@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "fs/promises";
 import path from "path";
 import { hashFile } from "main/helpers/fs.helpers";
+import { throwIfCancelled } from "./sync-errors";
 import { isInScope, toManifestPath } from "./sync-scope";
 
 export interface ScannedFile {
@@ -9,7 +10,8 @@ export interface ScannedFile {
     absPath: string;
     size: number;
     mtimeMs: number;
-    sha256: string;
+    /** Filled by hashFiles, only for files whose content must be known (uploaded files). */
+    sha256?: string;
 }
 
 export interface HashCache {
@@ -42,11 +44,11 @@ export async function createJsonHashCache(filePath: string): Promise<HashCache &
 
 const PENDING_DIR = "IPA/Pending";
 
+/** Collect in-scope files without reading them. */
 async function walkFiles(
-    root: string,
     absDir: string,
     relDir: string,
-    opts: { extraExcludes?: string[]; cache?: HashCache },
+    extraExcludes: string[] | undefined,
     visitedDirs: Set<string>,
     onFile: (file: ScannedFile) => void,
 ): Promise<void> {
@@ -68,38 +70,31 @@ async function walkFiles(
         }
 
         if (st.isDirectory()) {
-            if (isInScope(`${manifestPath}/`, opts.extraExcludes)) {
-                await walkFiles(root, absPath, manifestPath, opts, visitedDirs, onFile);
+            if (isInScope(`${manifestPath}/`, extraExcludes)) {
+                await walkFiles(absPath, manifestPath, extraExcludes, visitedDirs, onFile);
             }
             continue;
         }
 
-        if (!st.isFile() || !isInScope(manifestPath, opts.extraExcludes)) {
-            continue;
+        if (st.isFile() && isInScope(manifestPath, extraExcludes)) {
+            onFile({ path: manifestPath, absPath, size: st.size, mtimeMs: st.mtimeMs });
         }
-
-        let sha256 = opts.cache?.get(absPath, st.size, st.mtimeMs);
-        if (!sha256) {
-            sha256 = await hashFile(absPath, "sha256");
-            opts.cache?.set(absPath, st.size, st.mtimeMs, sha256);
-        }
-
-        onFile({ path: manifestPath, absPath, size: st.size, mtimeMs: st.mtimeMs, sha256 });
     }
 }
 
 /**
- * Scan the instance as the game will see it after its next launch: files waiting in IPA/Pending
+ * List the instance as the game will see it after its next launch: files waiting in IPA/Pending
  * (mods installed but not yet moved by IPA) are reported at their final path and win over installed copies.
+ * Nothing is read: use hashFiles for the files whose content matters.
  */
-export async function scanInstance(root: string, opts: { extraExcludes?: string[]; cache?: HashCache }): Promise<ScannedFile[]> {
+export async function scanInstance(root: string, opts: { extraExcludes?: string[] }): Promise<ScannedFile[]> {
     const byPath = new Map<string, ScannedFile>();
 
-    await walkFiles(root, root, "", opts, new Set(), file => byPath.set(file.path, file));
+    await walkFiles(root, "", opts.extraExcludes, new Set(), file => byPath.set(file.path, file));
 
     const pendingRoot = path.join(root, ...PENDING_DIR.split("/"));
     if (await stat(pendingRoot).then(st => st.isDirectory()).catch(() => false)) {
-        await walkFiles(pendingRoot, pendingRoot, "", opts, new Set(), file => byPath.set(file.path, file));
+        await walkFiles(pendingRoot, "", opts.extraExcludes, new Set(), file => byPath.set(file.path, file));
     }
 
     // Plain code-unit order (not localeCompare) so manifests sort identically on every OS
@@ -107,4 +102,31 @@ export async function scanInstance(root: string, opts: { extraExcludes?: string[
         if (a.path === b.path) { return 0; }
         return a.path < b.path ? -1 : 1;
     });
+}
+
+/** Fill sha256 of `files` (cache first), reporting bytes done/total. */
+export async function hashFiles(
+    files: ScannedFile[],
+    opts: { cache?: HashCache; onProgress?: (bytesDone: number, bytesTotal: number) => void; signal?: AbortSignal },
+): Promise<void> {
+    const bytesTotal = files.reduce((sum, f) => sum + f.size, 0);
+    let bytesDone = 0;
+    let lastReported = 0;
+    opts.onProgress?.(0, bytesTotal);
+    for (const f of files) {
+        throwIfCancelled(opts.signal);
+        let sha256 = opts.cache?.get(f.absPath, f.size, f.mtimeMs);
+        if (!sha256) {
+            sha256 = await hashFile(f.absPath, "sha256");
+            opts.cache?.set(f.absPath, f.size, f.mtimeMs, sha256);
+        }
+        f.sha256 = sha256;
+        bytesDone += f.size;
+        // Throttled: about 200 updates per run
+        if (bytesDone - lastReported >= bytesTotal / 200) {
+            lastReported = bytesDone;
+            opts.onProgress?.(bytesDone, bytesTotal);
+        }
+    }
+    opts.onProgress?.(bytesDone, bytesTotal);
 }

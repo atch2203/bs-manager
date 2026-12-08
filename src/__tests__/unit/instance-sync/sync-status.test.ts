@@ -19,13 +19,17 @@ describe("fingerprint", () => {
         expect(fingerprint(a)).toBe(fingerprint([...a].reverse()));
     });
 
-    it("changes when a content file changes", () => {
-        expect(fingerprint([file("UserData/a.json", "1")])).not.toBe(fingerprint([file("UserData/a.json", "2")]));
+    it("changes when a content file's size or modification time changes, without needing its hash", () => {
+        const base = { path: "UserData/a.json", absPath: "/x", size: 1, mtimeMs: 10 };
+        expect(fingerprint([base])).not.toBe(fingerprint([{ ...base, mtimeMs: 11 }]));
+        expect(fingerprint([base])).not.toBe(fingerprint([{ ...base, size: 2 }]));
+        expect(fingerprint([base])).toBe(fingerprint([{ ...base, sha256: "anything" }]));
     });
 
     it("ignores game build files", () => {
-        expect(fingerprint([file("UserData/a.json", "1"), file("Beat Saber_Data/Managed/Main.dll", "x")]))
-            .toBe(fingerprint([file("UserData/a.json", "1"), file("Beat Saber_Data/Managed/Main.dll", "y")]));
+        const game = { path: "Beat Saber_Data/Managed/Main.dll", absPath: "/g", size: 1, mtimeMs: 1 };
+        expect(fingerprint([file("UserData/a.json", "1"), game]))
+            .toBe(fingerprint([file("UserData/a.json", "1"), { ...game, size: 99, mtimeMs: 99 }]));
     });
 });
 

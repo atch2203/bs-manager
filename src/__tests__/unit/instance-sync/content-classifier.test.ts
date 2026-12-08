@@ -39,4 +39,29 @@ describe("classifyInstance", () => {
         expect(result.maps).toEqual([]);
         expect(result.models).toEqual([]);
     });
+
+    it("hashes only the files it uploads", async () => {
+        const tmp = await import("fs/promises").then(fs => fs.mkdtemp(require("path").join(require("os").tmpdir(), "bsm-classify-")));
+        const fs = await import("fs/promises");
+        const pathMod = await import("path");
+        const make = async (rel: string, content: string): Promise<ScannedFile> => {
+            const abs = pathMod.join(tmp, rel.replace(/\//g, "_"));
+            await fs.writeFile(abs, content);
+            return { path: rel, absPath: abs, size: content.length, mtimeMs: 0 };
+        };
+        const upload = await make("UserData/cfg.json", "cfg");
+        const map = await make("Beat Saber_Data/CustomLevels/M/song.ogg", "audio");
+        const game = await make("Beat Saber_Data/Managed/Main.dll", "game");
+        const resolvers: FetchableResolvers = {
+            ...noneClaimed,
+            matchMaps: async () => ({ maps: [{ hash: "h", folder: "M" }], claimedPaths: new Set([map.path]) }),
+        };
+
+        const result = await classifyInstance([upload, map, game], resolvers);
+
+        expect(result.files["UserData/cfg.json"].sha256).toHaveLength(64);
+        expect(map.sha256).toBeUndefined();
+        expect(game.sha256).toBeUndefined();
+        await fs.rm(tmp, { recursive: true, force: true });
+    });
 });

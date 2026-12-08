@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "fs/promises";
 import os from "os";
 import path from "path";
-import { HashCache, scanInstance } from "main/services/instance-sync/instance-scanner";
+import { hashFiles, HashCache, scanInstance } from "main/services/instance-sync/instance-scanner";
 
 const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 
@@ -36,16 +36,38 @@ describe("scanInstance", () => {
         await rm(outside, { recursive: true, force: true });
     });
 
-    it("scans files recursively with forward-slash paths and sha256", async () => {
+    it("lists files recursively with forward-slash paths, without reading them", async () => {
         await put(root, "Plugins/a.dll", "A");
         await put(root, "UserData/x/y.json", "{}");
 
         const files = await scanInstance(root, {});
 
         expect(files.map(f => f.path)).toEqual(["Plugins/a.dll", "UserData/x/y.json"]);
-        expect(files[0].sha256).toBe(sha256("A"));
-        expect(files[1].sha256).toBe(sha256("{}"));
         expect(files[0].size).toBe(1);
+        expect(files[0].sha256).toBeUndefined();
+    });
+
+    it("hashes only the files asked for, reporting bytes", async () => {
+        await put(root, "UserData/a.json", "12345");
+        await put(root, "Plugins/b.dll", "123");
+        const files = await scanInstance(root, {});
+        const events: [number, number][] = [];
+
+        await hashFiles(files.filter(f => f.path.startsWith("UserData/")), { onProgress: (d, t) => events.push([d, t]) });
+
+        expect(files.find(f => f.path === "UserData/a.json").sha256).toBe(sha256("12345"));
+        expect(files.find(f => f.path === "Plugins/b.dll").sha256).toBeUndefined();
+        expect(events[0]).toEqual([0, 5]);
+        expect(events.at(-1)).toEqual([5, 5]);
+    });
+
+    it("stops hashing when cancelled", async () => {
+        await put(root, "UserData/a.json", "1");
+        const files = await scanInstance(root, {});
+        const abort = new AbortController();
+        abort.abort();
+
+        await expect(hashFiles(files, { signal: abort.signal })).rejects.toMatchObject({ code: "sync-cancelled" });
     });
 
     it("skips excluded paths", async () => {
@@ -66,10 +88,13 @@ describe("scanInstance", () => {
         const cache = memoryCache();
         cache.set(abs, st.size, st.mtimeMs, "cached");
 
-        expect((await scanInstance(root, { cache }))[0].sha256).toBe("cached");
+        const first = await scanInstance(root, {});
+        await hashFiles(first, { cache });
+        expect(first[0].sha256).toBe("cached");
 
         await writeFile(abs, "changed!");
-        const after = await scanInstance(root, { cache });
+        const after = await scanInstance(root, {});
+        await hashFiles(after, { cache });
         expect(after[0].sha256).toBe(sha256("changed!"));
     });
 
@@ -110,6 +135,7 @@ describe("scanInstance", () => {
         const files = await scanInstance(root, {});
 
         expect(files.map(f => f.path)).toEqual(["Plugins/Mod.dll"]);
+        await hashFiles(files, {});
         expect(files[0].sha256).toBe(sha256("pending v2"));
     });
 });

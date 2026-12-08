@@ -85,3 +85,13 @@ export type SyncInfo =
           /** User-added excluded paths (defaults are always excluded). */
           extraExcludes: string[];
       };
+
+/** Progress of one phase of a sync operation (sent as Progression.extra). */
+export interface SyncPhaseProgress {
+    phase: "maps" | "beatsaver" | "models" | "hash" | "remote" | "upload" | "download" | "zip";
+    done: number;
+    total: number;
+    unit: "bytes" | "items";
+}
+
+export type SyncProgressReporter = (phase: SyncPhaseProgress["phase"], done: number, total: number, unit: SyncPhaseProgress["unit"]) => void;

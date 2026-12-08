@@ -6,3 +6,14 @@ export class RemoteStillSyncingError extends CustomError {
         super(`Remote instance is still syncing (${notReady.length} item(s) not ready)`, "sync-remote-still-syncing", notReady);
     }
 }
+
+/** The user cancelled the running sync operation. */
+export function cancelledError(): CustomError {
+    return new CustomError("Sync cancelled", "sync-cancelled");
+}
+
+export function throwIfCancelled(signal?: AbortSignal): void {
+    if (signal?.aborted) {
+        throw cancelledError();
+    }
+}

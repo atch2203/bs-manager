@@ -1077,4 +1077,48 @@ describe("InstanceSyncService", () => {
         expect(results.map(r => r.status)).toEqual(["fulfilled", "fulfilled"]);
         expect((await new FolderSyncStore(syncRoot).readManifest(first.instanceId)).files["UserData/cfg.json"].size).toBe(2);
     });
+
+    describe("cancelling", () => {
+        const slowUploads = () => {
+            const realCreate = deps.createStore;
+            deps.createStore = target => {
+                const store = realCreate(target);
+                const writeFile = store.writeFile.bind(store);
+                store.writeFile = async (...args: Parameters<typeof store.writeFile>) => { await new Promise(resolve => { setTimeout(resolve, 50); }); return writeFile(...args); };
+                return store;
+            };
+        };
+
+        it("cancels a running push and keeps the synced copy as it was", async () => {
+            const { data: first } = await create(v1408, "T");
+            for (let i = 0; i < 5; i++) { await put(v1408, `UserData/f${i}.json`, `x${i}`); }
+            slowUploads();
+
+            const pushing = lastValueFrom(service.push(v1408));
+            await new Promise(resolve => { setTimeout(resolve, 30); });
+            service.cancel(v1408);
+
+            await expect(pushing).rejects.toMatchObject({ code: "sync-cancelled" });
+            expect((await new FolderSyncStore(syncRoot).readManifest(first.instanceId)).revision).toBe(first.revision);
+        });
+
+        it("cancels a running export and removes the partial file", async () => {
+            for (let i = 0; i < 5; i++) { await put(v1408, `UserData/f${i}.json`, `x${i}`); }
+            slowUploads();
+            const zip = path.join(base, "export.zip");
+            const realFolderStore = FolderSyncStore.prototype.writeFile;
+            jest.spyOn(FolderSyncStore.prototype, "writeFile").mockImplementation(async function delayedWrite(this: FolderSyncStore, ...args) {
+                await new Promise(resolve => { setTimeout(resolve, 50); });
+                return realFolderStore.apply(this, args);
+            });
+
+            const exporting = lastValueFrom(service.exportZip(v1408, zip));
+            await new Promise(resolve => { setTimeout(resolve, 30); });
+            service.cancel(v1408);
+
+            await expect(exporting).rejects.toMatchObject({ code: "sync-cancelled" });
+            expect(await pathExists(zip)).toBe(false);
+            jest.restoreAllMocks();
+        });
+    });
 });

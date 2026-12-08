@@ -587,8 +587,26 @@ describe("renderer InstanceSyncService", () => {
     });
 
     it("formats transfer sizes for the progress label", () => {
-        expect(InstanceSyncService.progressLabel({ bytesDone: 1.5e9, bytesTotal: 10.25e9 })).toBe("1.50 GB / 10.25 GB");
-        expect(InstanceSyncService.progressLabel({ bytesDone: 512e3, bytesTotal: 20e6 })).toBe("0.51 MB / 20.00 MB");
+        expect(InstanceSyncService.progressLabel({ phase: "upload", done: 1.5e9, total: 10.25e9, unit: "bytes" })).toBe("Uploading… 1.50 GB / 10.25 GB");
+        expect(InstanceSyncService.progressLabel({ phase: "download", done: 512e3, total: 20e6, unit: "bytes" })).toBe("Downloading… 0.51 MB / 20.00 MB");
         expect(InstanceSyncService.progressLabel(undefined)).toBeUndefined();
+    });
+
+    it("offers a cancel button that cancels the running operation", async () => {
+        const sendV2 = jest.fn((channel: string) => (channel === "sync-push" ? of({ current: 1, total: 1, data: {} }) : of(undefined)));
+        const { service } = createService(sendV2);
+        const { progressBar } = service as unknown as { progressBar: { show: jest.Mock } };
+
+        await service.push(version);
+
+        const options = progressBar.show.mock.calls[0][2] as { onCancel?: () => void };
+        options.onCancel();
+        expect(sendV2).toHaveBeenCalledWith("sync-cancel", version);
+    });
+
+    it("labels each sync phase", () => {
+        expect(InstanceSyncService.progressLabel({ phase: "maps", done: 1200, total: 4062, unit: "items" })).toBe("Checking maps… 1200 / 4062");
+        expect(InstanceSyncService.progressLabel({ phase: "hash", done: 3e6, total: 9e6, unit: "bytes" })).toBe("Hashing files… 3.00 MB / 9.00 MB");
+        expect(InstanceSyncService.progressLabel({ phase: "zip", done: 0.8e9, total: 1.2e9, unit: "bytes" })).toBe("Writing zip… 0.80 GB / 1.20 GB");
     });
 });

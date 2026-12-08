@@ -1,12 +1,13 @@
 import path from "path";
 import log from "electron-log";
+import { stat, utimes } from "fs/promises";
 import { copy, move, outputJson, pathExists, readJson, remove } from "fs-extra";
 import { Observable } from "rxjs";
 import { Progression } from "main/helpers/fs.helpers";
 import { validateRemoteManifest } from "./manifest-validation";
 import { diffForPull } from "./sync-diff";
-import { RemoteStillSyncingError } from "./sync-errors";
-import { ManifestContent, ManifestFileEntry, ManifestMap, ManifestMod, ManifestModel, SyncManifest } from "./sync-manifest.model";
+import { RemoteStillSyncingError, throwIfCancelled } from "./sync-errors";
+import { ManifestContent, ManifestFileEntry, ManifestMap, ManifestMod, ManifestModel, SyncManifest, SyncPhaseProgress } from "./sync-manifest.model";
 import { SyncStore } from "./sync-store.interface";
 
 const CUSTOM_LEVELS = "Beat Saber_Data/CustomLevels";
@@ -43,6 +44,8 @@ export interface PullArgs {
     backupDir: string;
     /** When set, the copy of everything the pull replaced is kept here after success instead of being deleted. */
     keepBackupDir?: string;
+    /** Cancelling rolls back like any other failure. */
+    signal?: AbortSignal;
     platform?: NodeJS.Platform;
 }
 
@@ -106,7 +109,7 @@ export class PullBackup {
             return;
         }
         if (await pathExists(this.abs(this.root, manifestPath))) {
-            await copy(this.abs(this.root, manifestPath), this.abs(this.backupDir, manifestPath), { dereference: true });
+            await copyKeepingTime(this.abs(this.root, manifestPath), this.abs(this.backupDir, manifestPath), { dereference: true });
             this.backedUp.push(manifestPath);
         } else {
             this.created.push(manifestPath);
@@ -126,7 +129,7 @@ export class PullBackup {
     /** Put every tracked path back the way it was before the pull. */
     public async restore(): Promise<void> {
         for (const file of this.backedUp) {
-            await copy(this.abs(this.backupDir, file), this.abs(this.root, file));
+            await copyKeepingTime(this.abs(this.backupDir, file), this.abs(this.root, file));
         }
 
         for (const file of this.created) {
@@ -144,6 +147,16 @@ export class PullBackup {
         await move(this.backupDir, destDir);
         await remove(path.join(destDir, JOURNAL_FILE));
     }
+}
+
+/**
+ * Copy a file keeping its modification time exactly: sync status compares size + mtime, so a restored file
+ * must look unchanged. (fs-extra's preserveTimestamps goes through a millisecond Date and can land 1 ms early.)
+ */
+async function copyKeepingTime(src: string, dest: string, opts: { dereference?: boolean } = {}): Promise<void> {
+    await copy(src, dest, opts);
+    const st = await stat(src);
+    await utimes(dest, st.atimeMs / 1000, st.mtimeMs / 1000);
 }
 
 /** Undo a pull that crashed before it could roll back or finish. No-op if backupDir holds no journal. */
@@ -183,7 +196,10 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
             let current = 0;
             const bytesTotal = plan.writeFiles.reduce((sum, p) => sum + remote.files[p].size, 0);
             let bytesDone = 0;
-            const tick = () => subscriber.next({ current: ++current, total: steps, extra: { bytesDone, bytesTotal } });
+            const tick = () => {
+                throwIfCancelled(args.signal);
+                subscriber.next({ current: ++current, total: steps, extra: { phase: "download", done: bytesDone, total: bytesTotal, unit: "bytes" } satisfies SyncPhaseProgress });
+            };
 
             const backup = new PullBackup(root, args.backupDir);
             const missingUpstream: PullResult["missingUpstream"] = [];
@@ -241,7 +257,7 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
             } else {
                 await backup.discard();
             }
-            subscriber.next({ current: steps, total: steps, data: { manifest: remote, missingUpstream }, extra: { bytesDone, bytesTotal } });
+            subscriber.next({ current: steps, total: steps, data: { manifest: remote, missingUpstream }, extra: { phase: "download", done: bytesDone, total: bytesTotal, unit: "bytes" } satisfies SyncPhaseProgress });
             subscriber.complete();
         })().catch(e => subscriber.error(e));
     });

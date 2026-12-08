@@ -5,6 +5,7 @@ import BeatWaitingImg from "../../../../assets/images/apngs/beat-waiting.png";
 import { useObservable } from "renderer/hooks/use-observable.hook";
 import { useThemeColor } from "renderer/hooks/use-theme-color.hook";
 import { useService } from "renderer/hooks/use-service.hook";
+import { BsmButton } from "../shared/bsm-button.component";
 
 export function BsmProgressBar() {
     const progressBarService = useService(ProgressBarService);
@@ -12,6 +13,7 @@ export function BsmProgressBar() {
     const progressData = useObservable(() => progressBarService.progressData$);
     const visible = useObservable(() => progressBarService.visible$);
     const style = useObservable(() => progressBarService.style$);
+    const onCancel = useObservable(() => progressBarService.onCancel$);
 
     const progressLabel = (() => {
         if (!progressData) {
@@ -42,6 +44,16 @@ export function BsmProgressBar() {
                         )}
                         {!progressValue && <img className="w-12 h-12 spin-loading" src={BeatWaitingImg} />}
                     </div>
+                    {onCancel && (
+                        <BsmButton
+                            icon="close"
+                            title="misc.cancel"
+                            className="pointer-events-auto ml-2 size-7 shrink-0 rounded-full p-1 shadow-center shadow-black text-red-500"
+                            iconClassName="size-full"
+                            onClick={() => onCancel()}
+                            withBar={false}
+                        />
+                    )}
                 </motion.div>
             )}{" "}
         </AnimatePresence>

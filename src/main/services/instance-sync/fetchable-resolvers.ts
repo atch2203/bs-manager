@@ -3,9 +3,10 @@ import { hashFile } from "main/helpers/fs.helpers";
 import { MODEL_TYPE_FOLDERS } from "shared/models/models/constants";
 import { MSModelType } from "shared/models/models/model-saber.model";
 import { BbmFullMod, BbmModVersion } from "shared/models/mods/mod.interface";
-import { FetchableResolvers } from "./content-classifier";
+import { ClassifyContext, FetchableResolvers } from "./content-classifier";
+import { throwIfCancelled } from "./sync-errors";
 import { ScannedFile } from "./instance-scanner";
-import { ManifestMap, ManifestMod, ManifestModel } from "./sync-manifest.model";
+import { ManifestMap, ManifestMod, ManifestModel, SyncProgressReporter } from "./sync-manifest.model";
 import { toManifestPath } from "./sync-scope";
 
 const CUSTOM_LEVELS_PREFIX = "Beat Saber_Data/CustomLevels/";
@@ -19,7 +20,7 @@ export interface ResolverDeps {
     maps: {
         hashForFolder(absFolder: string): Promise<string>;
         /** Returns the subset of hashes BeatSaver knows. */
-        findOnBeatSaver(hashes: string[]): Promise<Set<string>>;
+        findOnBeatSaver(hashes: string[], opts?: { onProgress?: (done: number, total: number) => void; signal?: AbortSignal }): Promise<Set<string>>;
     };
     models: {
         existsOnModelSaber(md5: string): Promise<boolean>;
@@ -27,8 +28,9 @@ export interface ResolverDeps {
     md5?(absPath: string): Promise<string>;
 }
 
-export function createFetchableResolvers(root: string, deps: ResolverDeps): FetchableResolvers {
+export function createFetchableResolvers(root: string, deps: ResolverDeps, defaultReport?: SyncProgressReporter): FetchableResolvers {
     const md5 = deps.md5 ?? ((absPath: string) => hashFile(absPath, "md5"));
+    const reporter = (ctx?: ClassifyContext): SyncProgressReporter => ctx?.report ?? defaultReport ?? (() => undefined);
 
     const matchMods = async (files: ScannedFile[]): Promise<{ mods: ManifestMod[]; claimedPaths: Set<string> }> => {
         const installed = await deps.mods.getInstalledMods().catch((): BbmModVersion[] => []);
@@ -68,7 +70,8 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps): Fetc
         return { mods, claimedPaths };
     };
 
-    const matchMaps = async (files: ScannedFile[]): Promise<{ maps: ManifestMap[]; claimedPaths: Set<string> }> => {
+    const matchMaps = async (files: ScannedFile[], ctx?: ClassifyContext): Promise<{ maps: ManifestMap[]; claimedPaths: Set<string> }> => {
+        const report = reporter(ctx);
         const filesByFolder = new Map<string, ScannedFile[]>();
         for (const f of files) {
             if (!f.path.startsWith(CUSTOM_LEVELS_PREFIX)) { continue; }
@@ -80,13 +83,20 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps): Fetc
         }
 
         const hashes = new Map<string, string>();
-        for (const folder of filesByFolder.keys()) {
+        const folders = [...filesByFolder.keys()];
+        report("maps", 0, folders.length, "items");
+        for (const [index, folder] of folders.entries()) {
+            throwIfCancelled(ctx?.signal);
+            if (index % 25 === 0) { report("maps", index, folders.length, "items"); }
             const hash = await deps.maps.hashForFolder(path.join(root, CUSTOM_LEVELS_PREFIX, folder)).catch((): string => null);
             if (hash) { hashes.set(folder, hash.toLowerCase()); }
         }
+        report("maps", folders.length, folders.length, "items");
 
         // A failed lookup must not look like "unknown map": that would upload every map
-        const known = await deps.maps.findOnBeatSaver([...hashes.values()]);
+        const known = hashes.size
+            ? await deps.maps.findOnBeatSaver([...hashes.values()], { onProgress: (d, t) => report("beatsaver", d, t, "items"), signal: ctx?.signal })
+            : new Set<string>();
 
         const maps: ManifestMap[] = [];
         const claimedPaths = new Set<string>();
@@ -98,18 +108,23 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps): Fetc
         return { maps, claimedPaths };
     };
 
-    const matchModels = async (files: ScannedFile[]): Promise<{ models: ManifestModel[]; claimedPaths: Set<string> }> => {
+    const matchModels = async (files: ScannedFile[], ctx?: ClassifyContext): Promise<{ models: ManifestModel[]; claimedPaths: Set<string> }> => {
+        const report = reporter(ctx);
         const typeByFolder = new Map<string, MSModelType>(
             Object.entries(MODEL_TYPE_FOLDERS).map(([type, folder]) => [`${folder}/`, type as MSModelType])
         );
 
         const models: ManifestModel[] = [];
         const claimedPaths = new Set<string>();
-        for (const f of files) {
+        const candidates = files.flatMap(f => {
             const slash = f.path.indexOf("/");
             const type = slash > 0 ? typeByFolder.get(f.path.slice(0, slash + 1)) : undefined;
             // Only files directly inside a model folder are models
-            if (!type || f.path.indexOf("/", slash + 1) !== -1) { continue; }
+            return type && f.path.indexOf("/", slash + 1) === -1 ? [{ f, type }] : [];
+        });
+        for (const [index, { f, type }] of candidates.entries()) {
+            throwIfCancelled(ctx?.signal);
+            report("models", index, candidates.length, "items");
 
             const hash = await md5(f.absPath);
             const exists = await deps.models.existsOnModelSaber(hash).catch(() => false);
@@ -118,6 +133,7 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps): Fetc
             models.push({ type, hash, file: f.path });
             claimedPaths.add(f.path);
         }
+        if (candidates.length) { report("models", candidates.length, candidates.length, "items"); }
         return { models, claimedPaths };
     };
 

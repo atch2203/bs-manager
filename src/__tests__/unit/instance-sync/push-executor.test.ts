@@ -113,8 +113,22 @@ describe("runPush", () => {
             }).subscribe({ next: e => events.push(e), error: reject, complete: resolve });
         });
 
-        const withBytes = events.filter(e => e.extra);
-        expect(withBytes.at(-1)).toMatchObject({ extra: { bytesDone: 8, bytesTotal: 8 } });
-        expect(withBytes.map(e => (e.extra as { bytesDone: number }).bytesDone)).toEqual([...withBytes.map(e => (e.extra as { bytesDone: number }).bytesDone)].sort((a, b) => a - b));
+        const uploads = events.filter(e => (e.extra as { phase?: string })?.phase === "upload");
+        expect(uploads.at(-1)).toMatchObject({ extra: { phase: "upload", done: 8, total: 8, unit: "bytes" } });
+        expect(uploads.map(e => (e.extra as { done: number }).done)).toEqual([...uploads.map(e => (e.extra as { done: number }).done)].sort((a, b) => a - b));
+    });
+
+    it("reports each phase in order, ending with the upload", async () => {
+        await put("UserData/a.json", "12345");
+        const phases: string[] = [];
+
+        await new Promise<void>((resolve, reject) => {
+            runPush({
+                store, root: instanceRoot, instance: { instanceId: "inst", name: "T" }, game: { version: "1.40.8", store: "steam" },
+                resolvers: noneClaimed, previous: null, machineId: "m", extraExcludes: [],
+            }).subscribe({ next: e => { const p = (e.extra as { phase?: string })?.phase; if (p && phases.at(-1) !== p) { phases.push(p); } }, error: reject, complete: resolve });
+        });
+
+        expect(phases).toEqual(["hash", "remote", "upload"]);
     });
 });

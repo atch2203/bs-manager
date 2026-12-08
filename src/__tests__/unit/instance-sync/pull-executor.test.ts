@@ -255,13 +255,13 @@ describe("runPull", () => {
     it("reports bytes downloaded for uploaded files", async () => {
         await upload("UserData/a.json", "12345");
         await upload("UserData/b.json", "123");
-        const events: { extra?: { bytesDone: number; bytesTotal: number } }[] = [];
+        const events: { extra?: { phase: string; done: number; total: number; unit: string } }[] = [];
 
         await new Promise<void>((resolve, reject) => {
             runPull({ store, root: instanceRoot, remote: remoteManifest({ files: { "UserData/a.json": entry("12345"), "UserData/b.json": entry("123") } }), local: { mods: [], maps: [], models: [], files: {} }, ports, backupDir })
                 .subscribe({ next: e => events.push(e as typeof events[number]), error: reject, complete: resolve });
         });
 
-        expect(events.filter(e => e.extra).at(-1).extra).toEqual({ bytesDone: 8, bytesTotal: 8 });
+        expect(events.filter(e => e.extra?.phase === "download").at(-1).extra).toEqual({ phase: "download", done: 8, total: 8, unit: "bytes" });
     });
 });

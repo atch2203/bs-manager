@@ -36,6 +36,11 @@ ipc.on("sync-resolve-conflict", (args, reply) => {
     reply(getInstanceSyncService().resolveConflict(args.version, args.keep, { allowShared: args.allowShared }));
 });
 
+ipc.on("sync-cancel", (version, reply) => {
+    getInstanceSyncService().cancel(version ?? null);
+    reply(of(undefined));
+});
+
 ipc.on("sync-get-launch-mode", (version, reply) => {
     reply(from(getInstanceSyncService().getLaunchMode(version)));
 });

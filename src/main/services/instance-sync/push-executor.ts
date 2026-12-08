@@ -1,9 +1,10 @@
 import crypto from "crypto";
-import { Observable } from "rxjs";
+import { Observable, Subscriber } from "rxjs";
 import { Progression } from "main/helpers/fs.helpers";
 import { classifyInstance, FetchableResolvers } from "./content-classifier";
 import { HashCache, scanInstance } from "./instance-scanner";
-import { ManifestGame, SYNC_MANIFEST_SCHEMA_VERSION, SyncManifest } from "./sync-manifest.model";
+import { ManifestGame, SYNC_MANIFEST_SCHEMA_VERSION, SyncManifest, SyncPhaseProgress, SyncProgressReporter } from "./sync-manifest.model";
+import { throwIfCancelled } from "./sync-errors";
 import { SyncStore } from "./sync-store.interface";
 
 export interface PushArgs {
@@ -19,6 +20,15 @@ export interface PushArgs {
     cache?: HashCache;
     /** References to keep even though they are not on disk (items upstream no longer serves). */
     carryForward?: Pick<SyncManifest, "mods" | "maps" | "models">;
+    /** Cancels before the manifest is written (the synced copy then stays at its previous revision). */
+    signal?: AbortSignal;
+}
+
+/** Emit each phase's progress on `subscriber` (the bar follows the current phase). */
+export function phaseReporter(subscriber: Subscriber<Progression<unknown>>): SyncProgressReporter {
+    return (phase, done, total, unit) => {
+        subscriber.next({ current: done, total: Math.max(total, 1), extra: { phase, done, total, unit } satisfies SyncPhaseProgress });
+    };
 }
 
 /**
@@ -28,10 +38,11 @@ export interface PushArgs {
 export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
     return new Observable<Progression<SyncManifest>>(subscriber => {
         (async () => {
-            const { store, instance, previous } = args;
+            const { store, instance, previous, signal } = args;
+            const report = phaseReporter(subscriber);
 
-            const scanned = await scanInstance(args.root, { extraExcludes: args.extraExcludes, cache: args.cache });
-            const content = await classifyInstance(scanned, args.resolvers);
+            const scanned = await scanInstance(args.root, { extraExcludes: args.extraExcludes });
+            const content = await classifyInstance(scanned, args.resolvers, { cache: args.cache, report, signal });
             if (args.carryForward) {
                 const carry = args.carryForward;
                 content.mods.push(...carry.mods.filter(m => !content.mods.some(c => c.modId === m.modId)));
@@ -52,6 +63,7 @@ export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
                 ...content,
             };
 
+            throwIfCancelled(signal);
             if (previous) {
                 const displaced = Object.entries(previous.files)
                     .filter(([p, entry]) => manifest.files[p]?.sha256 !== entry.sha256)
@@ -60,22 +72,26 @@ export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
             }
 
             const toUpload: string[] = [];
-            for (const [p, entry] of Object.entries(manifest.files)) {
+            const entries = Object.entries(manifest.files);
+            for (const [index, [p, entry]] of entries.entries()) {
+                throwIfCancelled(signal);
+                if (index % 25 === 0) { report("remote", index, entries.length, "items"); }
                 if (!(await store.hasFile(instance.instanceId, p, entry))) {
                     toUpload.push(p);
                 }
             }
+            report("remote", entries.length, entries.length, "items");
 
-            // Progress in bytes (+1 for the final manifest write), with the byte counts for the UI label
             const bytesTotal = toUpload.reduce((sum, p) => sum + manifest.files[p].size, 0);
-            const total = bytesTotal + 1;
             let bytesDone = 0;
-            subscriber.next({ current: 0, total, extra: { bytesDone, bytesTotal } });
+            report("upload", 0, bytesTotal, "bytes");
             for (const p of toUpload) {
+                throwIfCancelled(signal);
                 await store.writeFile(instance.instanceId, p, absByPath.get(p));
                 bytesDone += manifest.files[p].size;
-                subscriber.next({ current: bytesDone, total, extra: { bytesDone, bytesTotal } });
+                report("upload", bytesDone, bytesTotal, "bytes");
             }
+            throwIfCancelled(signal);
 
             await store.writeManifest(manifest);
             await store.writeIndexEntry({
@@ -87,7 +103,7 @@ export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
             });
             await store.ensureReadme(instance.instanceId);
 
-            subscriber.next({ current: total, total, data: manifest, extra: { bytesDone, bytesTotal } });
+            subscriber.next({ current: 1, total: 1, data: manifest, extra: { phase: "upload", done: bytesDone, total: bytesTotal, unit: "bytes" } satisfies SyncPhaseProgress });
             subscriber.complete();
         })().catch(e => subscriber.error(e));
     });

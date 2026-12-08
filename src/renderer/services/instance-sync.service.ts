@@ -10,7 +10,7 @@ import { SharedFoldersModal } from "renderer/components/modal/modal-types/instan
 import { SyncSetupModal, SyncSetupResult } from "renderer/components/modal/modal-types/instance-sync/sync-setup-modal.component";
 import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
-import type { InstanceIndexEntry, LaunchSyncMode, SyncInfo, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
+import type { InstanceIndexEntry, LaunchSyncMode, SyncInfo, SyncPhaseProgress, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
 import type { ConflictReport } from "main/services/instance-sync/conflict-report";
 import type { DriveAuthStatus } from "main/services/instance-sync/google-drive-auth.service";
 import { IpcService } from "./ipc.service";
@@ -20,6 +20,18 @@ import { ProgressBarService } from "./progress-bar.service";
 import { Progression } from "main/helpers/fs.helpers";
 
 const NOTIF = "notifications.instance-sync";
+
+/** Progress bar text per sync phase. */
+const PHASE_LABELS: Record<SyncPhaseProgress["phase"], string> = {
+    maps: "Checking maps…",
+    beatsaver: "Asking BeatSaver…",
+    models: "Checking models…",
+    hash: "Hashing files…",
+    remote: "Checking sync location…",
+    upload: "Uploading…",
+    download: "Downloading…",
+    zip: "Writing zip…",
+};
 
 export class InstanceSyncService {
     private static instance: InstanceSyncService;
@@ -83,21 +95,31 @@ export class InstanceSyncService {
         }
     }
 
-    /** Run a progress Observable behind the progress bar and resolve with its last data. */
-    /** "1.50 GB / 10.25 GB" from a push/pull progress `extra`, or undefined when there is nothing to transfer info for. */
+    /** "Uploading… 1.50 GB / 10.25 GB" from a sync progress `extra` (see SyncPhaseProgress), or undefined without one. */
     public static progressLabel(extra: unknown): string | undefined {
-        const bytes = extra as { bytesDone?: number; bytesTotal?: number } | undefined;
-        if (!bytes?.bytesTotal) { return undefined; }
-        const unit = bytes.bytesTotal >= 1e9 ? { size: 1e9, name: "GB" } : { size: 1e6, name: "MB" };
+        const p = extra as Partial<SyncPhaseProgress> | undefined;
+        const name = p?.phase && PHASE_LABELS[p.phase];
+        if (!name || !p.total) { return undefined; }
+        if (p.unit === "items") {
+            return `${name} ${p.done ?? 0} / ${p.total}`;
+        }
+        const unit = p.total >= 1e9 ? { size: 1e9, name: "GB" } : { size: 1e6, name: "MB" };
         const fmt = (n: number) => `${(n / unit.size).toFixed(2)} ${unit.name}`;
-        return `${fmt(bytes.bytesDone ?? 0)} / ${fmt(bytes.bytesTotal)}`;
+        return `${name} ${fmt(p.done ?? 0)} / ${fmt(p.total)}`;
     }
 
-    private async run<T>(obs: Observable<Progression<T>>): Promise<T> {
+    /**
+     * Run a progress Observable behind the progress bar and resolve with its last data.
+     * The bar shows the current phase's own progress, and a cancel button for `cancelFor` (a version, or null for imports).
+     */
+    private async run<T>(obs: Observable<Progression<T>>, cancelFor?: BSVersion | null): Promise<T> {
         this.progressBar.show(obs.pipe(map(p => {
-            const label = InstanceSyncService.progressLabel(p?.extra);
-            return label && p.total ? { progression: Math.floor((p.current / p.total) * 100), label } : p;
-        })));
+            const phase = p?.extra as SyncPhaseProgress | undefined;
+            const label = InstanceSyncService.progressLabel(phase);
+            return label ? { progression: Math.floor((phase.done / phase.total) * 100), label } : p;
+        })), undefined, cancelFor === undefined ? undefined : {
+            onCancel: () => { lastValueFrom(this.ipc.sendV2("sync-cancel", cancelFor), { defaultValue: undefined }).catch((): void => undefined); },
+        });
         try {
             let last: T;
             await lastValueFrom(obs, { defaultValue: undefined }).then(p => { last = p?.data; });
@@ -109,7 +131,7 @@ export class InstanceSyncService {
 
     private async handleError(version: BSVersion, error: unknown): Promise<void> {
         const code = (error as CustomError)?.code;
-        if (code === "sync-drive-auth-cancelled" || this.explain(error)) {
+        if (code === "sync-drive-auth-cancelled" || code === "sync-cancelled" || this.explain(error)) {
             return;
         }
         switch (code) {
@@ -147,6 +169,7 @@ export class InstanceSyncService {
             const keep = res.data;
             const result = await this.withSharedConsent(version, allowShared => this.run(
                 this.ipc.sendV2("sync-resolve-conflict", allowShared ? { version, keep, allowShared } : { version, keep }),
+                version,
             ));
             this.notifications.notifySuccess({ title: `${NOTIF}.resolved.title`, desc: `${NOTIF}.resolved.msg` });
             // Keeping the synced copy can move the instance to another version folder (game version changed)
@@ -404,7 +427,7 @@ export class InstanceSyncService {
             }
             if (res.data.storeTarget && res.data.storeTarget !== info.storeTarget) {
                 if (res.data.move) {
-                    await this.run(this.ipc.sendV2("sync-move-to-target", { version, storeTarget: res.data.storeTarget }));
+                    await this.run(this.ipc.sendV2("sync-move-to-target", { version, storeTarget: res.data.storeTarget }), version);
                     this.notifications.notifySuccess({ title: `${NOTIF}.moved.title`, desc: `${NOTIF}.moved.msg` });
                 } else {
                     await lastValueFrom(this.ipc.sendV2("sync-set-store-target", { version, storeTarget: res.data.storeTarget }), { defaultValue: undefined });
@@ -430,7 +453,7 @@ export class InstanceSyncService {
             return;
         }
         try {
-            await this.run(this.ipc.sendV2("sync-export-zip", { version, outPath }));
+            await this.run(this.ipc.sendV2("sync-export-zip", { version, outPath }), version);
             this.notifications.notifySuccess({ title: `${NOTIF}.zip-exported.title`, desc: `${NOTIF}.zip-exported.msg` });
         } catch (e) {
             await this.handleError(version, e);
@@ -456,6 +479,7 @@ export class InstanceSyncService {
             const mode = res.data;
             const outcome = await this.withSharedConsent(info.linkedVersion, allowShared => this.run(
                 this.ipc.sendV2("sync-import-zip", allowShared ? { zipPath, mode, allowShared } : { zipPath, mode }),
+                null,
             ));
             if (outcome?.missingUpstream?.length) {
                 this.warnMissing(outcome.missingUpstream);
@@ -479,7 +503,7 @@ export class InstanceSyncService {
             return null;
         }
         try {
-            const created = await this.run(this.ipc.sendV2("sync-pull-new-instance", { storeTarget: res.data.storeTarget, instanceId: res.data.instanceId }));
+            const created = await this.run(this.ipc.sendV2("sync-pull-new-instance", { storeTarget: res.data.storeTarget, instanceId: res.data.instanceId }), null);
             this.notifications.notifySuccess({ title: `${NOTIF}.pulled.title`, desc: `${NOTIF}.pulled.msg` });
             return created;
         } catch (e) {
@@ -499,7 +523,7 @@ export class InstanceSyncService {
 
     public async push(version: BSVersion): Promise<void> {
         try {
-            await this.run(this.ipc.sendV2("sync-push", version));
+            await this.run(this.ipc.sendV2("sync-push", version), version);
             this.notifications.notifySuccess({ title: `${NOTIF}.pushed.title`, desc: `${NOTIF}.pushed.msg` });
         } catch (e) {
             await this.handleError(version, e);
@@ -516,6 +540,7 @@ export class InstanceSyncService {
         try {
             const outcome = await this.withSharedConsent(version, allowShared => this.run(
                 this.ipc.sendV2("sync-pull", allowShared ? { version, allowShared } : { version }),
+                version,
             ));
             if (outcome?.missingUpstream?.length) {
                 this.warnMissing(outcome.missingUpstream);
@@ -542,7 +567,7 @@ export class InstanceSyncService {
         try {
             switch (choice.action) {
                 case "create":
-                    await this.run(this.ipc.sendV2("sync-create-instance", { version, storeTarget: choice.storeTarget, name: choice.name }));
+                    await this.run(this.ipc.sendV2("sync-create-instance", { version, storeTarget: choice.storeTarget, name: choice.name }), version);
                     this.notifications.notifySuccess({ title: `${NOTIF}.pushed.title`, desc: `${NOTIF}.pushed.msg` });
                     return version;
                 case "link": {
@@ -553,7 +578,7 @@ export class InstanceSyncService {
                     return version;
                 }
                 case "pull-new": {
-                    const created = await this.run(this.ipc.sendV2("sync-pull-new-instance", { storeTarget: choice.storeTarget, instanceId: choice.instanceId }));
+                    const created = await this.run(this.ipc.sendV2("sync-pull-new-instance", { storeTarget: choice.storeTarget, instanceId: choice.instanceId }), null);
                     this.notifications.notifySuccess({ title: `${NOTIF}.pulled.title`, desc: `${NOTIF}.pulled.msg` });
                     return created;
                 }

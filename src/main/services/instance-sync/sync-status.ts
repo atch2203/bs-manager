@@ -4,11 +4,14 @@ import { SyncStatus } from "./sync-manifest.model";
 import { isContentPath } from "./sync-scope";
 import { InstanceSyncState } from "./sync-state.repository";
 
-/** Hash of every in-scope content file (path + sha256), independent of order. Game build files are ignored. */
+/**
+ * Identity of the local content: path + size + modification time of every in-scope content file
+ * (no file is read, so status checks stay fast on big instances). Game build files are ignored.
+ */
 export function fingerprint(files: ScannedFile[]): string {
     const lines = files
         .filter(f => isContentPath(f.path))
-        .map(f => `${f.path}\0${f.sha256}\n`)
+        .map(f => `${f.path}\0${f.size}\0${Math.trunc(f.mtimeMs)}\n`)
         .sort();
     return crypto.createHash("sha256").update(lines.join("")).digest("hex");
 }

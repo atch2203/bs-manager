@@ -112,4 +112,13 @@ describe("fetchable resolvers", () => {
             expect((await r.matchModels([file("CustomSabers/x.saber")])).models).toEqual([]);
         });
     });
+
+    it("reports maps checked", async () => {
+        const events: [string, number, number][] = [];
+        const r = createFetchableResolvers(ROOT, deps({ maps: { hashForFolder: async () => "abc", findOnBeatSaver: async () => new Set(["abc"]) } }), (phase, d, t) => events.push([phase, d, t]));
+
+        await r.matchMaps([file("Beat Saber_Data/CustomLevels/A/info.dat"), file("Beat Saber_Data/CustomLevels/B/info.dat")]);
+
+        expect(events.filter(e => e[0] === "maps").at(-1)).toEqual(["maps", 2, 2]);
+    });
 });

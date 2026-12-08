@@ -15,6 +15,8 @@ export class ProgressBarService {
     private readonly _progression$: BehaviorSubject<ProgressionInterface>;
     private readonly _visible$: BehaviorSubject<boolean>;
     private readonly _style$: BehaviorSubject<CSSProperties>;
+    /** Set while the running operation can be cancelled from the bar. */
+    private readonly _onCancel$ = new BehaviorSubject<(() => void) | null>(null);
 
     private subscription: Subscription;
 
@@ -68,9 +70,10 @@ export class ProgressBarService {
         this.subscription = null;
     }
 
-    public show(obs?: Observable<ProgressionInterface | number | Progression>, style?: CSSProperties) {
+    public show(obs?: Observable<ProgressionInterface | number | Progression>, style?: CSSProperties, opts?: { onCancel?: () => void }) {
 
         this.unsubscribe();
+        this._onCancel$.next(opts?.onCancel ?? null);
 
         if (obs) {
             this.subscribreTo(obs);
@@ -106,6 +109,7 @@ export class ProgressBarService {
 
     public hide() {
         this.unsubscribe();
+        this._onCancel$.next(null);
         this._visible$.next(false);
     }
 
@@ -133,6 +137,9 @@ export class ProgressBarService {
     }
     public get isVisible(): boolean {
         return this._visible$.value;
+    }
+    public get onCancel$(): Observable<(() => void) | null> {
+        return this._onCancel$.asObservable();
     }
     public get style$(): Observable<CSSProperties> {
         return this._style$.asObservable();
