@@ -15,8 +15,11 @@ export class ProgressBarService {
     private readonly _progression$: BehaviorSubject<ProgressionInterface>;
     private readonly _visible$: BehaviorSubject<boolean>;
     private readonly _style$: BehaviorSubject<CSSProperties>;
-    /** Set while the running operation can be cancelled from the bar. */
-    private readonly _onCancel$ = new BehaviorSubject<(() => void) | null>(null);
+    /**
+     * Set while the running operation can be cancelled from the bar. Wrapped in an object: a bare function
+     * given to React's setState (useObservable) would be called as an updater, cancelling right away.
+     */
+    private readonly _cancel$ = new BehaviorSubject<{ onCancel: () => void } | null>(null);
 
     private subscription: Subscription;
 
@@ -73,7 +76,7 @@ export class ProgressBarService {
     public show(obs?: Observable<ProgressionInterface | number | Progression>, style?: CSSProperties, opts?: { onCancel?: () => void }) {
 
         this.unsubscribe();
-        this._onCancel$.next(opts?.onCancel ?? null);
+        this._cancel$.next(opts?.onCancel ? { onCancel: opts.onCancel } : null);
 
         if (obs) {
             this.subscribreTo(obs);
@@ -109,7 +112,7 @@ export class ProgressBarService {
 
     public hide() {
         this.unsubscribe();
-        this._onCancel$.next(null);
+        this._cancel$.next(null);
         this._visible$.next(false);
     }
 
@@ -138,8 +141,8 @@ export class ProgressBarService {
     public get isVisible(): boolean {
         return this._visible$.value;
     }
-    public get onCancel$(): Observable<(() => void) | null> {
-        return this._onCancel$.asObservable();
+    public get cancel$(): Observable<{ onCancel: () => void } | null> {
+        return this._cancel$.asObservable();
     }
     public get style$(): Observable<CSSProperties> {
         return this._style$.asObservable();
