@@ -604,6 +604,19 @@ describe("renderer InstanceSyncService", () => {
         expect(sendV2).toHaveBeenCalledWith("sync-cancel", version);
     });
 
+    it("keeps a cancelled operation's error away from the progress bar", async () => {
+        const sendV2 = jest.fn((channel: string) => (channel === "sync-push" ? throwError(() => new CustomError("cancelled", "sync-cancelled")) : of(undefined)));
+        const { service, notifications } = createService(sendV2);
+        const { progressBar } = service as unknown as { progressBar: { show: jest.Mock } };
+
+        await service.push(version);
+
+        const barError = jest.fn();
+        (progressBar.show.mock.calls[0][0] as Observable<unknown>).subscribe({ error: barError });
+        expect(barError).not.toHaveBeenCalled();
+        expect(notifications.notifyError).not.toHaveBeenCalled();
+    });
+
     it("labels each sync phase", () => {
         expect(InstanceSyncService.progressLabel({ phase: "maps", done: 1200, total: 4062, unit: "items" })).toBe("Checking maps… 1200 / 4062");
         expect(InstanceSyncService.progressLabel({ phase: "hash", done: 3e6, total: 9e6, unit: "bytes" })).toBe("Hashing files… 3.00 MB / 9.00 MB");

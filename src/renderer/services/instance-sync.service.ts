@@ -1,4 +1,4 @@
-import { lastValueFrom, map, Observable } from "rxjs";
+import { catchError, EMPTY, lastValueFrom, map, Observable } from "rxjs";
 import { logRenderError } from "renderer";
 import { SyncConflictModal } from "renderer/components/modal/modal-types/instance-sync/sync-conflict-modal.component";
 import { PrePullModal } from "renderer/components/modal/modal-types/instance-sync/pre-pull-modal.component";
@@ -119,11 +119,12 @@ export class InstanceSyncService {
      * The bar shows the current phase's own progress, and a cancel button for `cancelFor` (a version, or null for imports).
      */
     private async run<T>(obs: Observable<Progression<T>>, cancelFor?: BSVersion | null): Promise<T> {
+        // The bar only displays progress: errors (a cancel included) reach the caller through lastValueFrom below
         this.progressBar.show(obs.pipe(map(p => {
             const phase = p?.extra as SyncPhaseProgress | undefined;
             const label = InstanceSyncService.progressLabel(phase);
             return label ? { progression: Math.floor((phase.done / phase.total) * 100), label } : p;
-        })), undefined, cancelFor === undefined ? undefined : {
+        }), catchError(() => EMPTY)), undefined, cancelFor === undefined ? undefined : {
             onCancel: () => { lastValueFrom(this.ipc.sendV2("sync-cancel", cancelFor), { defaultValue: undefined }).catch((): void => undefined); },
         });
         try {
