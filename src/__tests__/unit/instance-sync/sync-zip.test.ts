@@ -97,10 +97,19 @@ describe("sync zip helpers", () => {
         await createSyncZip(src, path.join(base, "out.zip"), (done, total) => events.push([done, total]));
 
         expect(events.length).toBeGreaterThan(0);
-        // archiver also counts directory entries' stat size, so the total is a little over the file bytes
-        const [done, total] = events.at(-1);
-        expect(done).toBe(total);
-        expect(total).toBeGreaterThanOrEqual(200_000);
+        expect(events.at(-1)).toEqual([200_000, 200_000]);
+    });
+
+    it("reports against the full size from the first event", async () => {
+        const src = path.join(base, "src");
+        await mkdir(path.join(src, "inst"), { recursive: true });
+        for (let i = 0; i < 5; i++) { await writeFile(path.join(src, "inst", `f${i}.bin`), Buffer.alloc(100_000, i)); }
+        const events: [number, number][] = [];
+
+        await createSyncZip(src, path.join(base, "out.zip"), (done, total) => events.push([done, total]));
+
+        expect(events.every(([, total]) => total === 500_000)).toBe(true);
+        expect(events.some(([done]) => done > 0 && done < 500_000)).toBe(true);
     });
 
     it("stores already-compressed files without recompressing them", async () => {

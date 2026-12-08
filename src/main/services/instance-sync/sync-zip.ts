@@ -2,7 +2,7 @@ import path from "path";
 import { createWriteStream } from "fs";
 import archiver from "archiver";
 import { BsmZipExtractor } from "main/models/bsm-zip-extractor.class";
-import { rm } from "fs/promises";
+import { readdir, rm, stat } from "fs/promises";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { cancelledError } from "./sync-errors";
 
@@ -13,16 +13,27 @@ const STORED_EXTENSIONS = new Set([".ogg", ".egg", ".wav", ".mp3", ".png", ".jpg
  * Zip the contents of `srcDir` (entries relative to it) into `outPath`, reporting bytes written.
  * Resolves only once the file is fully written and closed; when cancelled, the partial file is removed.
  */
-export function createSyncZip(srcDir: string, outPath: string, onProgress?: (bytesDone: number, bytesTotal: number) => void, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) {
-        return Promise.reject(cancelledError());
+/** Bytes of every file under `dir`. */
+async function folderBytes(dir: string): Promise<number> {
+    let total = 0;
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const abs = path.join(dir, entry.name);
+        total += entry.isDirectory() ? await folderBytes(abs) : (await stat(abs)).size;
     }
+    return total;
+}
+
+export async function createSyncZip(srcDir: string, outPath: string, onProgress?: (bytesDone: number, bytesTotal: number) => void, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+        throw cancelledError();
+    }
+    // Known up front: archiver's own total only grows as it queues files, so it stays level with what is done
+    const total = await folderBytes(srcDir);
     return new Promise<void>((resolve, reject) => {
         const output = createWriteStream(outPath);
         // Compression level 6: level 9 is much slower for a few percent on configs and maps' .dat files
         const archive = archiver("zip", { zlib: { level: 6 } });
         let settled = false;
-        let lastTotal = 0;
         const fail = (e: unknown) => {
             if (settled) { return; }
             settled = true;
@@ -38,16 +49,14 @@ export function createSyncZip(srcDir: string, outPath: string, onProgress?: (byt
             if (!settled) {
                 settled = true;
                 // archiver's last progress event can come before the final bytes are counted
-                onProgress?.(lastTotal, lastTotal);
+                onProgress?.(total, total);
                 resolve();
             }
         });
         output.on("error", fail);
         archive.on("error", fail);
-        archive.on("progress", p => {
-            lastTotal = Math.max(lastTotal, p.fs.totalBytes);
-            onProgress?.(Math.min(p.fs.processedBytes, p.fs.totalBytes), p.fs.totalBytes);
-        });
+        // processedBytes also counts folder entries (their stat size): capped so it never passes the file total
+        archive.on("progress", p => onProgress?.(Math.min(p.fs.processedBytes, total), total));
         archive.pipe(output);
         archive.directory(srcDir, false, entry => ({ ...entry, store: STORED_EXTENSIONS.has(path.extname(entry.name).toLowerCase()) }));
         archive.finalize().catch(fail);
