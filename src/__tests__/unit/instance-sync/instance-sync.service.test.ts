@@ -1131,6 +1131,18 @@ describe("InstanceSyncService", () => {
             expect(await service.getStatus(v1408)).toBe("in-sync");
         });
 
+        it("syncs the replay folders chosen when creating the instance from the first push", async () => {
+            await put(v1408, `${BL}a.bsor`, "bl");
+            await put(v1408, `${LL}a.bsor`, "ll");
+
+            const { data: first } = await lastValueFrom(service.createInstance(v1408, { storeTarget: syncRoot, name: "T", keepReplays: [BL] }));
+
+            expect(first.keepReplays).toEqual([BL]);
+            expect(Object.keys(first.files)).toContain(`${BL}a.bsor`);
+            expect(Object.keys(first.files)).not.toContain(`${LL}a.bsor`);
+            expect(await service.getStatus(v1408)).toBe("in-sync");
+        });
+
         it("rejects folders that are not replay folders", async () => {
             await create(v1408, "T");
             await expect(service.setKeepReplays(v1408, ["UserData/"])).rejects.toMatchObject({ code: "sync-invalid-exclude" });

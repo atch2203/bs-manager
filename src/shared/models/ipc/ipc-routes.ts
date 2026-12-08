@@ -180,7 +180,7 @@ export interface IpcChannelMapping {
 
     /* ** instance-sync-ipcs ** */
     "sync-list-remote-instances": { request: { storeTarget: string }, response: InstanceIndexEntry[] };
-    "sync-create-instance": { request: { version: BSVersion; storeTarget: string; name: string }, response: Progression<SyncManifest> };
+    "sync-create-instance": { request: { version: BSVersion; storeTarget: string; name: string; keepReplays?: string[] }, response: Progression<SyncManifest> };
     "sync-link-existing": { request: { version: BSVersion; storeTarget: string; instanceId: string }, response: Progression<SyncStatus> };
     "sync-pull-new-instance": { request: { storeTarget: string; instanceId: string }, response: Progression<BSVersion> };
     "sync-get-status": { request: BSVersion, response: SyncStatus };

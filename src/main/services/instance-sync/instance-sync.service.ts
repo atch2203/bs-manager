@@ -484,12 +484,17 @@ export class InstanceSyncService {
         return Object.values(await this.deps.createStore(storeTarget).readIndex());
     }
 
-    public createInstance(version: BSVersion, opts: { storeTarget: string; name: string }): Observable<Progression<SyncManifest>> {
+    /** `keepReplays`: replay folders to sync from the first push (default none). */
+    public createInstance(version: BSVersion, opts: { storeTarget: string; name: string; keepReplays?: string[] }): Observable<Progression<SyncManifest>> {
         return this.cancellable(version, async op => {
             this.assertSyncable(version);
+            const keepReplays = [...new Set(opts.keepReplays ?? [])].sort();
+            if (keepReplays.some(f => replayFolderOf(f) !== f)) {
+                throw new CustomError("Not a replay folder", "sync-invalid-exclude", keepReplays);
+            }
             const instanceId = crypto.randomUUID();
             await this.deps.versions.setVersionSyncInstanceId(version, instanceId);
-            this.deps.state.save(this.freshState(instanceId, opts.storeTarget, opts.name));
+            this.deps.state.save({ ...this.freshState(instanceId, opts.storeTarget, opts.name), keepReplays });
             return this.pushLinked(version, await this.linked(version), opts.name, null, op);
         });
     }

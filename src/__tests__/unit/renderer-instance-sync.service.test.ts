@@ -382,6 +382,16 @@ describe("renderer InstanceSyncService", () => {
         expect(sendV2).toHaveBeenCalledWith("sync-set-keep-replays", { version, folders: ["UserData/BeatLeader/Replays/"] });
     });
 
+    it("creates an instance with the replay folders ticked in setup", async () => {
+        const sendV2 = jest.fn(() => of({ current: 1, total: 1, data: {} }));
+        const { service, modals } = createService(sendV2);
+        modals.openModal.mockResolvedValue({ exitCode: 0, data: { action: "create", storeTarget: "/s", name: "T", keepReplays: ["UserData/BeatLeader/Replays/"] } });
+
+        expect(await service.setup(version)).toBe(version);
+
+        expect(sendV2).toHaveBeenCalledWith("sync-create-instance", { version, storeTarget: "/s", name: "T", keepReplays: ["UserData/BeatLeader/Replays/"] });
+    });
+
     describe("zip", () => {
         it("exports to the file the user picks", async () => {
             const sendV2 = jest.fn((channel: string) => (channel === "save-file" ? of("/out/T.zip") : of({ current: 1, total: 1, data: "/out/T.zip" })));

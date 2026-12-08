@@ -479,10 +479,15 @@ export class InstanceSyncService {
         return `${base.replace(/\./g, "-").replace(/[\\/:*?"<>|]/g, "_")} sync.zip`;
     }
 
+    /** Replay folders of `version` with their size (empty when they cannot be read). */
+    public async listReplayFolders(version: BSVersion): Promise<ReplayFolder[]> {
+        const listed = await lastValueFrom(this.ipc.sendV2("sync-list-replay-folders", version)).catch((): ReplayFolder[] => []);
+        return Array.isArray(listed) ? listed : [];
+    }
+
     /** Version menu → "Export sync zip…". */
     public async exportZip(version: BSVersion): Promise<void> {
-        const listed = await lastValueFrom(this.ipc.sendV2("sync-list-replay-folders", version)).catch((): ReplayFolder[] => []);
-        const replayFolders = Array.isArray(listed) ? listed : [];
+        const replayFolders = await this.listReplayFolders(version);
         let keepReplays: string[] = [];
         if (replayFolders.length) {
             const info = await this.getSyncInfo(version).catch((): null => null);
@@ -619,7 +624,7 @@ export class InstanceSyncService {
         try {
             switch (choice.action) {
                 case "create":
-                    await this.run(this.ipc.sendV2("sync-create-instance", { version, storeTarget: choice.storeTarget, name: choice.name }), version);
+                    await this.run(this.ipc.sendV2("sync-create-instance", { version, storeTarget: choice.storeTarget, name: choice.name, keepReplays: choice.keepReplays ?? [] }), version);
                     this.notifications.notifySuccess({ title: `${NOTIF}.pushed.title`, desc: `${NOTIF}.pushed.msg` });
                     return version;
                 case "link": {

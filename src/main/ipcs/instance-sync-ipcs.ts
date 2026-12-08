@@ -9,7 +9,7 @@ ipc.on("sync-list-remote-instances", (args, reply) => {
 });
 
 ipc.on("sync-create-instance", (args, reply) => {
-    reply(getInstanceSyncService().createInstance(args.version, { storeTarget: args.storeTarget, name: args.name }));
+    reply(getInstanceSyncService().createInstance(args.version, { storeTarget: args.storeTarget, name: args.name, keepReplays: args.keepReplays }));
 });
 
 ipc.on("sync-link-existing", (args, reply) => {
