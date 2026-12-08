@@ -846,7 +846,8 @@ export class InstanceSyncService {
         return result;
     }
 
-    public exportZip(version: BSVersion, outPath: string): Observable<Progression<string>> {
+    /** `keepReplays`: replay folders for this zip only (default: the instance's sync choice, none if not linked). */
+    public exportZip(version: BSVersion, outPath: string, opts: { keepReplays?: string[] } = {}): Observable<Progression<string>> {
         return this.cancellable(version, async op => {
             this.assertSyncable(version);
             const metadata = await this.deps.versions.getAllVersionMetadata(version);
@@ -871,7 +872,7 @@ export class InstanceSyncService {
                     previous: null,
                     machineId: this.deps.state.machineId(),
                     extraExcludes: state?.extraExcludes ?? [],
-                    keepReplays: state?.keepReplays ?? [],
+                    keepReplays: opts.keepReplays ?? state?.keepReplays ?? [],
                     cache,
                     carryForward: state ? this.carryForward(state, previous) : undefined,
                     signal: op.signal,

@@ -16,6 +16,7 @@ jest.mock("renderer/components/modal/modal-types/instance-sync/sync-setup-modal.
 jest.mock("renderer/components/modal/modal-types/instance-sync/pre-pull-modal.component", () => ({ PrePullModal: "PrePullModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/push-after-exit-modal.component", () => ({ PushAfterExitModal: "PushAfterExitModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/sync-settings-modal.component", () => ({ SyncSettingsModal: "SyncSettingsModal" }));
+jest.mock("renderer/components/modal/modal-types/instance-sync/export-zip-modal.component", () => ({ ExportZipModal: "ExportZipModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/unlink-sync-modal.component", () => ({ UnlinkSyncModal: "UnlinkSyncModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/import-zip-modal.component", () => ({ ImportZipModal: "ImportZipModal" }));
 jest.mock("renderer/components/modal/modal-types/instance-sync/shared-folders-modal.component", () => ({ SharedFoldersModal: "SharedFoldersModal" }));
@@ -388,8 +389,26 @@ describe("renderer InstanceSyncService", () => {
 
             await service.exportZip(version);
 
-            expect(sendV2).toHaveBeenCalledWith("sync-export-zip", { version, outPath: "/out/T.zip" });
+            expect(sendV2).toHaveBeenCalledWith("sync-export-zip", { version, outPath: "/out/T.zip", keepReplays: [] });
             expect(notifications.notifySuccess).toHaveBeenCalledTimes(1);
+        });
+
+        it("asks which replay folders to include, pre-ticking the instance's choice", async () => {
+            const folders = [{ path: "UserData/BeatLeader/Replays/", files: 2, bytes: 2e6 }, { path: "UserData/LocalLeaderboard/Replays/", files: 2, bytes: 2e6 }];
+            const info = { linked: true, status: "in-sync", storeTarget: "/s", launchMode: "ask", extraExcludes: [] as string[], keepReplays: ["UserData/BeatLeader/Replays/"] };
+            const sendV2 = jest.fn((channel: string) => {
+                if (channel === "sync-list-replay-folders") { return of(folders); }
+                if (channel === "sync-get-info") { return of(info); }
+                if (channel === "save-file") { return of("/out/T.zip"); }
+                return of({ current: 1, total: 1, data: "/out/T.zip" });
+            });
+            const { service, modals } = createService(sendV2);
+            modals.openModal.mockResolvedValue({ exitCode: 0, data: ["UserData/LocalLeaderboard/Replays/"] });
+
+            await service.exportZip(version);
+
+            expect(modals.openModal).toHaveBeenCalledWith("ExportZipModal", { data: { replayFolders: folders, keepReplays: ["UserData/BeatLeader/Replays/"] } });
+            expect(sendV2).toHaveBeenCalledWith("sync-export-zip", { version, outPath: "/out/T.zip", keepReplays: ["UserData/LocalLeaderboard/Replays/"] });
         });
 
         it("suggests a name without dots and adds .zip when the dialog drops it", async () => {
@@ -399,7 +418,7 @@ describe("renderer InstanceSyncService", () => {
             await service.exportZip({ BSVersion: "1.40.8", name: "Tournament" });
 
             expect(sendV2).toHaveBeenCalledWith("save-file", expect.objectContaining({ filename: "1-40-8 Tournament sync.zip" }));
-            expect(sendV2).toHaveBeenCalledWith("sync-export-zip", { version: { BSVersion: "1.40.8", name: "Tournament" }, outPath: "/out/awft.zip" });
+            expect(sendV2).toHaveBeenCalledWith("sync-export-zip", { version: { BSVersion: "1.40.8", name: "Tournament" }, outPath: "/out/awft.zip", keepReplays: [] });
         });
 
         it("does nothing when the save dialog is cancelled", async () => {

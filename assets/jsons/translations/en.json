@@ -1040,6 +1040,12 @@
                         }
                     }
                 },
+                "export-zip": {
+                    "title": "Export sync zip",
+                    "replays": "Replays to include",
+                    "replays-help": "Replays are large and several leaderboard mods save each play. This choice is for this zip only.",
+                    "continue": "Choose where to save"
+                },
             "conflict": {
                 "title": "Sync conflict",
                 "description": "{version} changed on this PC and in the sync folder since the last sync. Which version do you want to keep?",

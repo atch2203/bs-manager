@@ -78,7 +78,7 @@ ipc.on("sync-set-keep-replays", (args, reply) => {
 });
 
 ipc.on("sync-export-zip", (args, reply) => {
-    reply(getInstanceSyncService().exportZip(args.version, args.outPath));
+    reply(getInstanceSyncService().exportZip(args.version, args.outPath, { keepReplays: args.keepReplays }));
 });
 
 ipc.on("sync-read-zip", (zipPath, reply) => {

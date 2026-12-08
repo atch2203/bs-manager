@@ -203,7 +203,7 @@ export interface IpcChannelMapping {
     "drive-cancel-sign-in": { request: void, response: void };
     "drive-sign-out": { request: void, response: DriveAuthStatus };
     "drive-root-target": { request: void, response: string };
-    "sync-export-zip": { request: { version: BSVersion; outPath: string }, response: Progression<string> };
+    "sync-export-zip": { request: { version: BSVersion; outPath: string; keepReplays?: string[] }, response: Progression<string> };
     "sync-read-zip": { request: string, response: ZipInstanceInfo };
     "sync-import-zip": { request: { zipPath: string; mode: "new" | "update"; allowShared?: boolean }, response: Progression<ZipImportOutcome> };
     /** null cancels zip imports and new-instance pulls (no version yet). */

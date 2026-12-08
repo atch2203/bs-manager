@@ -591,6 +591,20 @@ describe("InstanceSyncService", () => {
             expect(await tmpLeft()).toEqual([]);
         });
 
+        it("exports only the replay folders chosen for the zip", async () => {
+            await put(v1408, "UserData/BeatLeader/Replays/a.bsor", "bl");
+            await put(v1408, "UserData/LocalLeaderboard/Replays/a.bsor", "ll");
+
+            await lastValueFrom(service.exportZip(v1408, zipPath(), { keepReplays: ["UserData/LocalLeaderboard/Replays/"] }));
+
+            const index = JSON.parse(await readFile(path.join(zipPath(), "instances.json"), "utf-8"));
+            const [entry] = Object.values(index) as { instanceId: string }[];
+            const manifest = JSON.parse(await readFile(path.join(zipPath(), entry.instanceId, "manifest.json"), "utf-8"));
+            expect(Object.keys(manifest.files)).toContain("UserData/LocalLeaderboard/Replays/a.bsor");
+            expect(Object.keys(manifest.files)).not.toContain("UserData/BeatLeader/Replays/a.bsor");
+            expect(manifest.keepReplays).toEqual(["UserData/LocalLeaderboard/Replays/"]);
+        });
+
         it("exports an unlinked version under a new id and leaves it unlinked", async () => {
             await lastValueFrom(service.exportZip(v1408, zipPath()));
 

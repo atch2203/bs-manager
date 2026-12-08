@@ -6,6 +6,7 @@ import { PushAfterExitModal } from "renderer/components/modal/modal-types/instan
 import { SyncSettingsModal } from "renderer/components/modal/modal-types/instance-sync/sync-settings-modal.component";
 import { UnlinkSyncModal } from "renderer/components/modal/modal-types/instance-sync/unlink-sync-modal.component";
 import { ImportZipModal } from "renderer/components/modal/modal-types/instance-sync/import-zip-modal.component";
+import { ExportZipModal } from "renderer/components/modal/modal-types/instance-sync/export-zip-modal.component";
 import { SharedFoldersModal } from "renderer/components/modal/modal-types/instance-sync/shared-folders-modal.component";
 import { SyncSetupModal, SyncSetupResult } from "renderer/components/modal/modal-types/instance-sync/sync-setup-modal.component";
 import { BSVersion } from "shared/bs-version.interface";
@@ -480,6 +481,18 @@ export class InstanceSyncService {
 
     /** Version menu → "Export sync zip…". */
     public async exportZip(version: BSVersion): Promise<void> {
+        const listed = await lastValueFrom(this.ipc.sendV2("sync-list-replay-folders", version)).catch((): ReplayFolder[] => []);
+        const replayFolders = Array.isArray(listed) ? listed : [];
+        let keepReplays: string[] = [];
+        if (replayFolders.length) {
+            const info = await this.getSyncInfo(version).catch((): null => null);
+            const preset = info?.linked ? info.keepReplays ?? [] : [];
+            const res = await this.modals.openModal(ExportZipModal, { data: { replayFolders, keepReplays: preset.filter(f => replayFolders.some(r => r.path === f)) } });
+            if (res.exitCode !== ModalExitCode.COMPLETED) {
+                return;
+            }
+            keepReplays = res.data ?? [];
+        }
         const chosen = await lastValueFrom(this.ipc.sendV2("save-file", {
             filename: InstanceSyncService.zipFileName(version),
             filters: [{ name: "zip", extensions: ["zip"] }],
@@ -489,7 +502,7 @@ export class InstanceSyncService {
         }
         const outPath = /\.zip$/i.test(chosen) ? chosen : `${chosen}.zip`;
         try {
-            await this.run(this.ipc.sendV2("sync-export-zip", { version, outPath }), version);
+            await this.run(this.ipc.sendV2("sync-export-zip", { version, outPath, keepReplays }), version);
             this.notifications.notifySuccess({ title: `${NOTIF}.zip-exported.title`, desc: `${NOTIF}.zip-exported.msg` });
         } catch (e) {
             await this.handleError(version, e);
