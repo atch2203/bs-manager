@@ -65,7 +65,12 @@ export async function launch(t: TestHome): Promise<RunningApp> {
     const app = await electron.launch({
         executablePath: electronBinary(),
         // GitHub's Ubuntu runners block Chromium's sandbox (AppArmor user namespaces)
-        args: [APP_DIR, ...(process.env.CI ? ["--no-sandbox"] : [])],
+        args: [
+            APP_DIR,
+            ...(process.env.CI ? ["--no-sandbox"] : []),
+            // On the hidden Xvfb display (see global-setup); the session type would otherwise pick Wayland
+            ...(process.env.BSM_E2E_X11 === "1" ? ["--ozone-platform=x11"] : []),
+        ],
         env: { ...process.env, HOME: t.home, XDG_CONFIG_HOME: path.join(t.home, ".config"), XDG_DATA_HOME: path.join(t.home, ".local", "share"), NODE_ENV: "production" },
     });
     app.process().stdout?.on("data", d => logs.push(String(d)));
