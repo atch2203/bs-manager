@@ -23,7 +23,7 @@ export class FakeDriveApi implements DriveApi {
         return node;
     }
 
-    private toFile(n: Node): DriveFile {
+    protected toFile(n: Node): DriveFile {
         return {
             id: n.id, name: n.name, isFolder: n.isFolder,
             size: n.content?.length,

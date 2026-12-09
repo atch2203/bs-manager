@@ -6,6 +6,20 @@ import { GoogleDriveSyncStore } from "main/services/instance-sync/google-drive-s
 import { RemoteStillSyncingError } from "main/services/instance-sync/sync-errors";
 import { SyncManifest } from "main/services/instance-sync/sync-manifest.model";
 import { FakeDriveApi } from "test-support/fake-drive-api";
+import { DriveFile } from "main/services/instance-sync/drive-api";
+
+/** A fake that also lists everything at once, and makes folder creation slow enough to race. */
+class BulkFakeDriveApi extends FakeDriveApi {
+    public async listAll(): Promise<DriveFile[]> {
+        this.calls.push("listAll");
+        return [...this.nodes.values()].map(n => ({ ...this.toFile(n), parents: [n.parent] }));
+    }
+
+    public async createFolder(parentId: string, name: string): Promise<DriveFile> {
+        await new Promise(resolve => { setTimeout(resolve, 5); });
+        return super.createFolder(parentId, name);
+    }
+}
 
 const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 
@@ -42,6 +56,39 @@ describe("GoogleDriveSyncStore", () => {
         expect((await store.readManifest("id-1")).revision).toBe("r2");
         expect(Object.keys(await store.readIndex()).sort()).toEqual(["id-1", "id-2"]);
         expect(drive.childrenOf(drive.at("id-1").id).filter(n => n.name === "manifest.json")).toHaveLength(1);
+    });
+
+    describe("with a bulk listing", () => {
+        it("lists the whole tree once instead of folder by folder", async () => {
+            const bulk = new BulkFakeDriveApi();
+            const writer = new GoogleDriveSyncStore(bulk, bulk.rootId);
+            for (const p of ["UserData/a/1.json", "UserData/b/2.json", "Playlists/x.bplist"]) {
+                await writer.writeFile("id-1", p, await src("f", "content"));
+            }
+            bulk.calls.length = 0;
+
+            const reader = new GoogleDriveSyncStore(bulk, bulk.rootId);
+            for (const p of ["UserData/a/1.json", "UserData/b/2.json", "Playlists/x.bplist"]) {
+                expect(await reader.hasFile("id-1", p, { sha256: sha256("content"), size: 7 })).toBe(true);
+            }
+            expect(await reader.hasFile("id-1", "UserData/c/missing.json", { sha256: "x", size: 1 })).toBe(false);
+            expect(bulk.calls.filter(c => c === "listAll")).toHaveLength(1);
+            expect(bulk.calls).not.toContain("listChildren");
+        });
+
+        it("parallel uploads into a new folder create it once and keep every file", async () => {
+            const bulk = new BulkFakeDriveApi();
+            const writer = new GoogleDriveSyncStore(bulk, bulk.rootId);
+            const files = Array.from({ length: 8 }, (_, i) => `UserData/New/f${i}.json`);
+
+            await Promise.all(files.map(async p => writer.writeFile("id-1", p, await src(path.basename(p), p))));
+
+            expect(bulk.childrenOf(bulk.at("id-1/files/UserData").id).filter(n => n.name === "New")).toHaveLength(1);
+            expect(bulk.childrenOf(bulk.at("id-1/files/UserData/New").id)).toHaveLength(8);
+            for (const p of files) {
+                expect(await writer.hasFile("id-1", p, { sha256: sha256(p), size: p.length })).toBe(true);
+            }
+        });
     });
 
     it("returns null / empty when nothing exists", async () => {

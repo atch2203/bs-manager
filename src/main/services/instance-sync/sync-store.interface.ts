@@ -5,6 +5,13 @@ import { InstanceIndex, InstanceIndexEntry, ManifestFileEntry, SyncManifest } fr
  * All `path` arguments are manifest paths (forward slashes, relative to the instance).
  */
 export interface SyncStore {
+    /**
+     * True when a manifest can only be seen after every file it lists is fully stored (Google Drive: a push writes
+     * the manifest last and nothing syncs files in behind it). Then a readable manifest needs no per-file check.
+     * False/absent for synced folders, where a sync client may deliver the manifest before the files.
+     */
+    readonly manifestImpliesFiles?: boolean;
+
     readIndex(): Promise<InstanceIndex>;
     writeIndexEntry(entry: InstanceIndexEntry): Promise<void>;
 

@@ -66,6 +66,7 @@ export class LazyDriveApi implements DriveApi {
 
     public findChildren(parentId: string, name: string): Promise<DriveFile[]> { return this.call(a => a.findChildren(parentId, name)); }
     public listChildren(parentId: string): Promise<DriveFile[]> { return this.call(a => a.listChildren(parentId)); }
+    public listAll(): Promise<DriveFile[]> { return this.call(a => a.listAll()); }
     public createFolder(parentId: string, name: string): Promise<DriveFile> { return this.call(a => a.createFolder(parentId, name)); }
     public upload(parentId: string, name: string, sourcePath: string, existingId?: string): Promise<DriveFile> { return this.call(a => a.upload(parentId, name, sourcePath, existingId)); }
     public uploadText(parentId: string, name: string, text: string, existingId?: string): Promise<DriveFile> { return this.call(a => a.uploadText(parentId, name, text, existingId)); }

@@ -7,6 +7,7 @@ import { Progression } from "main/helpers/fs.helpers";
 import { validateRemoteManifest } from "./manifest-validation";
 import { diffForPull } from "./sync-diff";
 import { RemoteStillSyncingError, throwIfCancelled } from "./sync-errors";
+import { forEachLimit, TRANSFER_CONCURRENCY } from "./concurrency";
 import { ManifestContent, ManifestFileEntry, ManifestMap, ManifestMod, ManifestModel, SyncManifest, SyncPhaseProgress } from "./sync-manifest.model";
 import { SyncStore } from "./sync-store.interface";
 
@@ -237,12 +238,16 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
                     await remove(abs(p));
                     tick();
                 }
+                // Journal every path first (the journal is one file: not written in parallel), then download in parallel
                 for (const p of plan.writeFiles) {
                     await backup.track(p);
+                }
+                await forEachLimit(plan.writeFiles, TRANSFER_CONCURRENCY, async p => {
+                    throwIfCancelled(args.signal);
                     await store.readFileTo(id, p, abs(p), { expected: remote.files[p], revision: remote.revision });
                     bytesDone += remote.files[p].size;
                     tick();
-                }
+                });
 
                 // 4. Re-downloadable content
                 let mapsDone = 0;

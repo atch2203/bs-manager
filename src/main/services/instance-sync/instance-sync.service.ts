@@ -384,7 +384,7 @@ export class InstanceSyncService {
             throw new CustomError("Sync manifest does not match its instance folder", "sync-invalid-manifest", remote.instanceId);
         }
         if (remote) {
-            const notReady = await findNotReady(store, instanceId, remote.files, undefined, remote.revision);
+            const notReady = store.manifestImpliesFiles ? [] : await findNotReady(store, instanceId, remote.files, undefined, remote.revision);
             if (notReady.length) {
                 throw new RemoteStillSyncingError(notReady);
             }
@@ -552,7 +552,7 @@ export class InstanceSyncService {
     private async pushLinked(version: BSVersion, link: Linked, name: string | null, previous: SyncManifest | null, op: Op, carryFrom: SyncManifest | null = previous): Promise<SyncManifest> {
         if (previous) {
             // Never archive or overwrite a revision whose files have not fully arrived
-            const notReady = await findNotReady(link.store, link.instanceId, previous.files, undefined, previous.revision);
+            const notReady = link.store.manifestImpliesFiles ? [] : await findNotReady(link.store, link.instanceId, previous.files, undefined, previous.revision);
             if (notReady.length) { throw new RemoteStillSyncingError(notReady); }
         }
         const metadata = await this.deps.versions.getAllVersionMetadata(version);

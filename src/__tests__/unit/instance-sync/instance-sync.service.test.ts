@@ -170,6 +170,19 @@ describe("InstanceSyncService", () => {
         expect(await service.getStatus(v1408)).toBe("in-sync");
     });
 
+    it("does not check every file for status when the store guarantees files before the manifest (Drive)", async () => {
+        await create(v1408, "T");
+        const hasFile = jest.fn();
+        const realCreate = deps.createStore;
+        deps.createStore = target => {
+            const store = realCreate(target);
+            return Object.assign(store, { manifestImpliesFiles: true, hasFile: (...args: Parameters<typeof store.hasFile>) => { hasFile(...args); return FolderSyncStore.prototype.hasFile.apply(store, args); } });
+        };
+
+        expect(await service.getStatus(v1408)).toBe("in-sync");
+        expect(hasFile).not.toHaveBeenCalled();
+    });
+
     it("resolveConflict keep remote backs up local content first", async () => {
         const { data: manifest } = await create(v1408, "T");
         deps.state.save({ ...deps.state.get(manifest.instanceId), lastSyncedRevision: "older" });

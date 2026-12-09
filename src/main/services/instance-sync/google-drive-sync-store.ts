@@ -17,6 +17,9 @@ const CONFLICT_COPIES = "conflict-copies";
  * Drive allows duplicate names: the newest file of a name is the real one, older ones are conflict copies.
  */
 export class GoogleDriveSyncStore implements SyncStore {
+    /** A push writes the manifest last, and Drive never shows a file before its upload completed. */
+    public readonly manifestImpliesFiles = true;
+
     /** Folder path (relative to root, "/"-joined) -> folder id. */
     private readonly folderIds = new Map<string, string>();
     /**
@@ -24,12 +27,38 @@ export class GoogleDriveSyncStore implements SyncStore {
      * Kept up to date by this store's own writes, moves and removals, so lookups cost one listing per folder.
      */
     private readonly listings = new Map<string, Promise<DriveFile[]>>();
+    /** One listing of everything (listAll) fills `listings` for every folder; null until done, or when unsupported. */
+    private bulk: Promise<boolean> | null = null;
+    /** Folder lookups and creations run one at a time, so parallel uploads never create the same folder twice. */
+    private folderLock: Promise<unknown> = Promise.resolve();
 
     constructor(private readonly drive: DriveApi, private readonly rootId: string) {
         this.folderIds.set("", rootId);
     }
 
-    private children(folderId: string): Promise<DriveFile[]> {
+    /** Group a listAll result by parent. Folders outside the sync root are listed too but never looked up. */
+    private loadAll(): Promise<boolean> {
+        if (!this.bulk) {
+            const listAll = this.drive.listAll?.bind(this.drive);
+            this.bulk = !listAll ? Promise.resolve(false) : listAll().then(all => {
+                const byParent = new Map<string, DriveFile[]>();
+                for (const f of all) {
+                    for (const parent of f.parents ?? []) {
+                        byParent.set(parent, [...(byParent.get(parent) ?? []), f]);
+                    }
+                }
+                for (const f of all.filter(file => file.isFolder)) {
+                    if (!this.listings.has(f.id)) { this.listings.set(f.id, Promise.resolve(byParent.get(f.id) ?? [])); }
+                }
+                if (!this.listings.has(this.rootId)) { this.listings.set(this.rootId, Promise.resolve(byParent.get(this.rootId) ?? [])); }
+                return true;
+            }).catch(() => false); // fall back to listing folder by folder
+        }
+        return this.bulk;
+    }
+
+    private async children(folderId: string): Promise<DriveFile[]> {
+        await this.loadAll();
         let listing = this.listings.get(folderId);
         if (!listing) {
             listing = this.drive.listChildren(folderId);
@@ -50,22 +79,31 @@ export class GoogleDriveSyncStore implements SyncStore {
             : matches.sort((a, b) => Date.parse(b.modifiedTime) - Date.parse(a.modifiedTime));
     }
 
+    // Chained (not read-then-set) so parallel uploads into one folder never drop each other's entries
     private async remember(folderId: string, file: DriveFile): Promise<void> {
         const listing = this.listings.get(folderId);
         if (!listing) { return; }
-        const files = (await listing).filter(f => f.id !== file.id);
-        files.push(file);
-        this.listings.set(folderId, Promise.resolve(files));
+        const updated = listing.then(files => [...files.filter(f => f.id !== file.id), file]);
+        this.listings.set(folderId, updated);
+        await updated;
     }
 
     private async forget(folderId: string, fileId: string): Promise<void> {
         const listing = this.listings.get(folderId);
         if (!listing) { return; }
-        this.listings.set(folderId, Promise.resolve((await listing).filter(f => f.id !== fileId)));
+        const updated = listing.then(files => files.filter(f => f.id !== fileId));
+        this.listings.set(folderId, updated);
+        await updated;
     }
 
     /** Folder id for `segments` under the root; created when `create`, else null when missing. */
-    private async folder(segments: string[], create: boolean): Promise<string | null> {
+    private folder(segments: string[], create: boolean): Promise<string | null> {
+        const run = this.folderLock.then(() => this.folderNow(segments, create));
+        this.folderLock = run.catch((): void => undefined);
+        return run;
+    }
+
+    private async folderNow(segments: string[], create: boolean): Promise<string | null> {
         let parent = this.rootId;
         for (let i = 0; i < segments.length; i++) {
             const key = segments.slice(0, i + 1).join("/");

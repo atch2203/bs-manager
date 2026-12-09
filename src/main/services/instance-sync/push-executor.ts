@@ -5,6 +5,7 @@ import { classifyInstance, FetchableResolvers } from "./content-classifier";
 import { HashCache, scanInstance } from "./instance-scanner";
 import { ManifestGame, SYNC_MANIFEST_SCHEMA_VERSION, SyncManifest, SyncPhaseProgress, SyncProgressReporter } from "./sync-manifest.model";
 import { throwIfCancelled } from "./sync-errors";
+import { forEachLimit, TRANSFER_CONCURRENCY } from "./concurrency";
 import { SyncStore } from "./sync-store.interface";
 
 export interface PushArgs {
@@ -88,12 +89,12 @@ export function runPush(args: PushArgs): Observable<Progression<SyncManifest>> {
             const bytesTotal = toUpload.reduce((sum, p) => sum + manifest.files[p].size, 0);
             let bytesDone = 0;
             report("upload", 0, bytesTotal, "bytes");
-            for (const p of toUpload) {
+            await forEachLimit(toUpload, TRANSFER_CONCURRENCY, async p => {
                 throwIfCancelled(signal);
                 await store.writeFile(instance.instanceId, p, absByPath.get(p));
                 bytesDone += manifest.files[p].size;
                 report("upload", bytesDone, bytesTotal, "bytes");
-            }
+            });
             throwIfCancelled(signal);
 
             await store.writeManifest(manifest);

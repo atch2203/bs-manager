@@ -30,6 +30,7 @@ export function toDriveFile(f: DriveV3.Schema$File): DriveFile {
         sha256: f.appProperties?.[SHA_PROPERTY] ?? f.sha256Checksum ?? undefined,
         modifiedTime: f.modifiedTime,
         createdTime: f.createdTime ?? undefined,
+        parents: f.parents ?? undefined,
     };
 }
 
@@ -48,11 +49,11 @@ export class GoogleDriveApi implements DriveApi {
         this.api = drive({ version: "v3", auth });
     }
 
-    private async list(q: string, orderBy?: string): Promise<DriveFile[]> {
+    private async list(q: string, orderBy?: string, fields = FILE_FIELDS): Promise<DriveFile[]> {
         const files: DriveFile[] = [];
         let pageToken: string | undefined;
         do {
-            const res = await this.api.files.list({ q, orderBy, pageToken, pageSize: 1000, spaces: "drive", fields: `nextPageToken,files(${FILE_FIELDS})` }, { timeout: METADATA_TIMEOUT_MS });
+            const res = await this.api.files.list({ q, orderBy, pageToken, pageSize: 1000, spaces: "drive", fields: `nextPageToken,files(${fields})` }, { timeout: METADATA_TIMEOUT_MS });
             files.push(...(res.data.files ?? []).map(toDriveFile));
             pageToken = res.data.nextPageToken ?? undefined;
         } while (pageToken);
@@ -65,6 +66,10 @@ export class GoogleDriveApi implements DriveApi {
 
     public listChildren(parentId: string): Promise<DriveFile[]> {
         return this.list(`'${escapeDriveQueryValue(parentId)}' in parents and trashed = false`);
+    }
+
+    public listAll(): Promise<DriveFile[]> {
+        return this.list("trashed = false", undefined, `${FILE_FIELDS},parents`);
     }
 
     public async createFolder(parentId: string, name: string): Promise<DriveFile> {
