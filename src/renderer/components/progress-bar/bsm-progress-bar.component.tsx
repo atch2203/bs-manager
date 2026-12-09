@@ -25,6 +25,8 @@ export function BsmProgressBar() {
         return `${Math.floor(progressData.progression)}%`;
     })();
     const progressValue: number = progressData?.progression;
+    // A labelled step shows the bar from 0% (e.g. "Writing zip… 0.00 GB / 1.20 GB"), not the waiting spinner
+    const showBar = !!progressValue || !!progressData?.label;
 
     const { firstColor, secondColor } = useThemeColor();
 
@@ -33,8 +35,8 @@ export function BsmProgressBar() {
             {" "}
             {visible && (
                 <motion.div initial={{ y: "120%" }} animate={{ y: "0%" }} exit={{ y: "120%" }} className="w-full absolute h-14 flex justify-center items-center bottom-2 pointer-events-none z-[10000]" style={style}>
-                    <div className={`flex items-center content-center justify-center bottom-9 z-10 rounded-full bg-light-main-color-2 dark:bg-main-color-2 shadow-center shadow-black transition-all duration-300 ${!progressValue && "h-14 w-14 "} ${!!progressValue && "h-5 w-3/4 p-[6px]"}`}>
-                        {!!progressValue && (
+                    <div className={`flex items-center content-center justify-center bottom-9 z-10 rounded-full bg-light-main-color-2 dark:bg-main-color-2 shadow-center shadow-black transition-all duration-300 ${!showBar && "h-14 w-14 "} ${showBar && "h-5 w-3/4 p-[6px]"}`}>
+                        {showBar && (
                             <div className="relative h-full w-full rounded-full bg-black">
                                 <div className="w-0 h-full relative rounded-full download-progress flex items-center transition-all" style={{ width: `${progressValue}%`, background: `linear-gradient(90deg, ${firstColor}, ${secondColor}, ${firstColor}, ${secondColor})` }}>
                                     <img className="h-[70px] w-[70px] min-w-fit absolute z-[1] -translate-y-1 -right-8" src={BeatRunningImg} />
@@ -42,7 +44,7 @@ export function BsmProgressBar() {
                                 <span className="absolute w-full text-center text-white -top-[3px] left-0 text-[10px]">{progressLabel}</span>
                             </div>
                         )}
-                        {!progressValue && <img className="w-12 h-12 spin-loading" src={BeatWaitingImg} />}
+                        {!showBar && <img className="w-12 h-12 spin-loading" src={BeatWaitingImg} />}
                     </div>
                     {cancel && (
                         <BsmButton

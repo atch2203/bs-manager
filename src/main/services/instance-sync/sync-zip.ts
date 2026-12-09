@@ -34,9 +34,19 @@ export async function createSyncZip(srcDir: string, outPath: string, onProgress?
         // Compression level 6: level 9 is much slower for a few percent on configs and maps' .dat files
         const archive = archiver("zip", { zlib: { level: 6 } });
         let settled = false;
+        // archiver reports progress per finished file: also report bytes written, so one big file still moves the bar
+        let reported = 0;
+        const report = (done: number) => {
+            reported = Math.max(reported, Math.min(done, total));
+            onProgress?.(reported, total);
+        };
+        const ticker = setInterval(() => report(output.bytesWritten), 250);
+        output.on("close", () => clearInterval(ticker));
+        output.on("error", () => clearInterval(ticker));
         const fail = (e: unknown) => {
             if (settled) { return; }
             settled = true;
+            clearInterval(ticker);
             archive.abort();
             output.destroy();
             rm(outPath, { force: true }).finally(() => reject(e));
@@ -56,7 +66,7 @@ export async function createSyncZip(srcDir: string, outPath: string, onProgress?
         output.on("error", fail);
         archive.on("error", fail);
         // processedBytes also counts folder entries (their stat size): capped so it never passes the file total
-        archive.on("progress", p => onProgress?.(Math.min(p.fs.processedBytes, total), total));
+        archive.on("progress", p => report(p.fs.processedBytes));
         archive.pipe(output);
         archive.directory(srcDir, false, entry => ({ ...entry, store: STORED_EXTENSIONS.has(path.extname(entry.name).toLowerCase()) }));
         archive.finalize().catch(fail);
