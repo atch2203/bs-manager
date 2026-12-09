@@ -32,3 +32,9 @@ pnpm-debug.log.*
 # externals
 externals/**/target/**
 assets/scripts/bs-downloader
+
+# End-to-end tests
+e2e/.app
+e2e/.runs
+test-results
+playwright-report

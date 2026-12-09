@@ -5,7 +5,8 @@ import path from "node:path";
 
 const rootPath = import.meta.dirname;
 const rendererPath = path.join(rootPath, "src", "renderer");
-const distPath = path.join(rootPath, "release", "app", "dist");
+// BSM_DIST_DIR: build somewhere else (end-to-end tests), leaving release/app/dist to `pnpm start`
+const distPath = process.env.BSM_DIST_DIR ? path.resolve(process.env.BSM_DIST_DIR) : path.join(rootPath, "release", "app", "dist");
 const mainDistPath = path.join(distPath, "main");
 
 const appPackage = JSON.parse(
