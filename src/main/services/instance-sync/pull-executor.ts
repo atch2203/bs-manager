@@ -168,6 +168,9 @@ async function copyKeepingTime(src: string, dest: string, opts: { dereference?: 
     await fixTimes(src, dest);
 }
 
+/** In a kept pull backup: the mods, maps, models and files this PC had before the pull. */
+export const LOCAL_CONTENT_FILE = "local-content.json";
+
 /** Undo a pull that crashed before it could roll back or finish. No-op if backupDir holds no journal. */
 export async function recoverInterruptedPull(backupDir: string): Promise<boolean> {
     const backup = await PullBackup.fromJournal(backupDir);
@@ -269,9 +272,14 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
 
             if (args.keepBackupDir && backup.backedUp.length) {
                 // The pull already succeeded: a failure to keep the copy must not fail it
-                await backup.keep(args.keepBackupDir).catch(e => log.warn("Could not keep shared-folder backup", e));
+                await backup.keep(args.keepBackupDir).catch(e => log.warn("Could not keep the pull's backup", e));
             } else {
                 await backup.discard();
+            }
+            if (args.keepBackupDir) {
+                // Mods are not file-tracked: record what this side had, so it can be put back by hand
+                await outputJson(path.join(args.keepBackupDir, LOCAL_CONTENT_FILE), args.local, { spaces: 2 })
+                    .catch(e => log.warn("Could not record the replaced content", e));
             }
             subscriber.next({ current: 1, total: 1, data: { manifest: remote, missingUpstream }, extra: { phase: "download", done: bytesDone, total: bytesTotal, unit: "bytes" } satisfies SyncPhaseProgress });
             subscriber.complete();

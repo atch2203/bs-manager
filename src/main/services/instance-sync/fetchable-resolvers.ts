@@ -32,7 +32,10 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps, defau
     const md5 = deps.md5 ?? ((absPath: string) => hashFile(absPath, "md5"));
     const reporter = (ctx?: ClassifyContext): SyncProgressReporter => ctx?.report ?? defaultReport ?? (() => undefined);
 
-    const matchMods = async (files: ScannedFile[]): Promise<{ mods: ManifestMod[]; claimedPaths: Set<string> }> => {
+    const matchMods = async (files: ScannedFile[], ctx?: ClassifyContext): Promise<{ mods: ManifestMod[]; claimedPaths: Set<string> }> => {
+        const report = reporter(ctx);
+        // Listing installed mods reads every plugin's manifest: no count is known yet
+        report("mods", 0, 0, "items");
         const installed = await deps.mods.getInstalledMods().catch((): BbmModVersion[] => []);
         const names = new Map<number, string>();
         (await deps.mods.getAvailableMods().catch((): BbmFullMod[] => [])).forEach(m => names.set(m.mod.id, m.mod.name));
@@ -41,7 +44,10 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps, defau
         const mods: ManifestMod[] = [];
         const claimedPaths = new Set<string>();
 
+        let checked = 0;
         for (const version of installed) {
+            throwIfCancelled(ctx?.signal);
+            report("mods", checked++, installed.length, "items");
             const modName = names.get(version.modId);
             let integrityPassed = version.contentHashes.length > 0;
             const pathsToAdd = new Set<string>();
@@ -67,6 +73,7 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps, defau
             }
         }
 
+        report("mods", installed.length, installed.length, "items");
         return { mods, claimedPaths };
     };
 

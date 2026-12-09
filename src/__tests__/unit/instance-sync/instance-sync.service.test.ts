@@ -185,6 +185,21 @@ describe("InstanceSyncService", () => {
         expect(await service.getStatus(v1408)).toBe("in-sync");
     });
 
+    it("resolveConflict keep remote backs up only what the pull changes, plus a list of this PC's content", async () => {
+        await put(v1408, "UserData/same.json", "unchanged");
+        const { data: manifest } = await create(v1408, "T");
+        deps.state.save({ ...deps.state.get(manifest.instanceId), lastSyncedRevision: "older" });
+        await put(v1408, "UserData/cfg.json", "local edit");
+
+        await lastValueFrom(service.resolveConflict(v1408, "remote"));
+
+        const backupRoot = path.join(versionsDir, ".sync-backups", manifest.instanceId);
+        const [stamp] = await readdir(backupRoot);
+        expect(await pathExists(path.join(backupRoot, stamp, "UserData", "same.json"))).toBe(false);
+        const listed = JSON.parse(await readFile(path.join(backupRoot, stamp, "local-content.json"), "utf-8"));
+        expect(Object.keys(listed.files)).toEqual(expect.arrayContaining(["UserData/cfg.json", "UserData/same.json"]));
+    });
+
     it("pullNewInstance clones an installed base version and pulls into it", async () => {
         const { data: manifest } = await create(v1408, "1.40.8 Tournament");
         await deps.versions.setVersionSyncInstanceId(v1408, null);

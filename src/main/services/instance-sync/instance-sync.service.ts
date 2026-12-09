@@ -2,7 +2,6 @@ import crypto from "crypto";
 import { Dirent } from "fs";
 import path from "path";
 import { lstat, mkdir, readdir, realpath, rm, unlink } from "fs/promises";
-import { copy } from "fs-extra";
 import { Observable, Subscriber } from "rxjs";
 import { Progression } from "main/helpers/fs.helpers";
 import { BSVersion, BSVersionMetadata } from "shared/bs-version.interface";
@@ -11,7 +10,7 @@ import { classifyInstance, FetchableResolvers } from "./content-classifier";
 import { createJsonHashCache, findReplayFolders, hashFiles, ReplayFolder, ScannedFile, scanInstance } from "./instance-scanner";
 import { findNotReady, PullPorts, PullResult, recoverInterruptedPull, runPull } from "./pull-executor";
 import { phaseReporter, runPush } from "./push-executor";
-import { RemoteStillSyncingError, throwIfCancelled } from "./sync-errors";
+import { RemoteStillSyncingError } from "./sync-errors";
 import { buildConflictReport, ConflictReport } from "./conflict-report";
 import { InstanceIndex, InstanceIndexEntry, LaunchSyncMode, ManifestContent, ManifestGame, SyncInfo, SyncManifest, SyncStatus } from "./sync-manifest.model";
 import { CONTENT_ROOTS, isContentPath, KeepReplays, replayFolderOf } from "./sync-scope";
@@ -275,6 +274,17 @@ export class InstanceSyncService {
         throw new CustomError("This version uses shared folders", "sync-linked-content", { folders: linked, sharedWith });
     }
 
+    /**
+     * Where a pull keeps its copy of everything it replaced or deleted (null: discarded after success).
+     * Kept for shared folders and when the user chose the other side over this PC's (conflict, zip update).
+     */
+    private keptBackupDir(instanceId: string, shared: boolean, keepLosingSide: boolean): string | undefined {
+        if (shared) {
+            return this.sharedBackupDir(instanceId);
+        }
+        return keepLosingSide ? path.join(this.backupRoot(instanceId), new Date().toISOString().replace(/[:.]/g, "-")) : undefined;
+    }
+
     private sharedBackupDir(instanceId: string): string {
         return path.join(this.backupRoot(instanceId), `${new Date().toISOString().replace(/[:.]/g, "-")}-shared`);
     }
@@ -424,7 +434,7 @@ export class InstanceSyncService {
         throw new CustomError("No free folder name for the instance", "VersionAlreadExist");
     }
 
-    private async pullInto(version: BSVersion, link: Linked, remote: SyncManifest, op: Op, allowShared = false): Promise<PullOutcome> {
+    private async pullInto(version: BSVersion, link: Linked, remote: SyncManifest, op: Op, allowShared = false, keepLosingSide = false): Promise<PullOutcome> {
         await this.recoverInterruptedPulls(link.instanceId);
         const shared = await this.checkLinkedContent(link.root, allowShared);
         const local = await this.classify(version, link.root, await this.scan(link.root, link.state, InstanceSyncService.remoteReplays(remote)), link.instanceId, op);
@@ -436,10 +446,10 @@ export class InstanceSyncService {
             local,
             ports: await this.deps.createPorts(version),
             backupDir: path.join(this.backupRoot(link.instanceId), `pull-${stamp}`),
-            keepBackupDir: shared ? this.sharedBackupDir(link.instanceId) : undefined,
+            keepBackupDir: this.keptBackupDir(link.instanceId, shared, keepLosingSide),
             signal: op.signal,
         }), op.outer);
-        if (shared) {
+        if (shared || keepLosingSide) {
             await this.pruneLocalBackups(link.instanceId);
         }
 
@@ -600,8 +610,9 @@ export class InstanceSyncService {
         });
     }
 
-    public pull(version: BSVersion, opts: { force?: boolean; allowShared?: boolean } = {}): Observable<Progression<PullOutcome>> {
-        const { force = false, allowShared = false } = opts;
+    /** `keepLosingSide`: keep a copy of what the pull replaces or deletes on this PC (the user chose the other side). */
+    public pull(version: BSVersion, opts: { force?: boolean; allowShared?: boolean; keepLosingSide?: boolean } = {}): Observable<Progression<PullOutcome>> {
+        const { force = false, allowShared = false, keepLosingSide = false } = opts;
         return this.cancellable(version, async op => {
             const { instanceId } = await this.linked(version, false);
             return this.exclusive(instanceId, async () => {
@@ -622,7 +633,7 @@ export class InstanceSyncService {
             const remote = await this.requireRemote(link.store, link.instanceId);
 
             if (remote.game.version === version.BSVersion) {
-                return this.pullInto(version, link, remote, op, allowShared);
+                return this.pullInto(version, link, remote, op, allowShared, keepLosingSide);
             }
 
             // Game version changed on the other PC: new folder for the new version; link moves only on success
@@ -830,7 +841,7 @@ export class InstanceSyncService {
     }
 
     /** Pull `remote` into `version` without recording it as a sync (the zip is not the sync folder). */
-    private async pullOnce(version: BSVersion, root: string, store: SyncStore, remote: SyncManifest, op: Op, allowShared = false): Promise<PullResult> {
+    private async pullOnce(version: BSVersion, root: string, store: SyncStore, remote: SyncManifest, op: Op, allowShared = false, keepLosingSide = false): Promise<PullResult> {
         const shared = await this.checkLinkedContent(root, allowShared);
         const scanState = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
         const local = await this.classify(version, root, await this.scan(root, scanState, InstanceSyncService.remoteReplays(remote)), remote.instanceId, op);
@@ -842,10 +853,10 @@ export class InstanceSyncService {
             local,
             ports: await this.deps.createPorts(version),
             backupDir: path.join(this.backupRoot(remote.instanceId), `pull-${stamp}`),
-            keepBackupDir: shared ? this.sharedBackupDir(remote.instanceId) : undefined,
+            keepBackupDir: this.keptBackupDir(remote.instanceId, shared, keepLosingSide),
             signal: op.signal,
         }), op.outer);
-        if (shared) {
+        if (shared || keepLosingSide) {
             await this.pruneLocalBackups(remote.instanceId);
         }
         return result;
@@ -946,21 +957,14 @@ export class InstanceSyncService {
             const root = await this.deps.versions.getVersionPath(version);
             await this.checkLinkedContent(root, opts.allowShared);
             await this.recoverInterruptedPulls(remote.instanceId);
-            const state = this.deps.state.get(remote.instanceId) ?? this.freshState(remote.instanceId, "");
-            const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-            const backupDir = path.join(this.backupRoot(remote.instanceId), stamp);
-            for (const f of (await this.scan(root, state, InstanceSyncService.remoteReplays(remote))).filter(file => isContentPath(file.path))) {
-                throwIfCancelled(op.signal);
-                await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
-            }
-            await this.pruneLocalBackups(remote.instanceId);
-            const result = await this.pullOnce(version, root, store, remote, op, opts.allowShared);
+            // The pull keeps its copy of everything it replaces or deletes (not the whole instance)
+            const result = await this.pullOnce(version, root, store, remote, op, opts.allowShared, true);
             return { version, missingUpstream: result.missingUpstream };
         }));
     }
 
     public resolveConflict(version: BSVersion, keep: "local" | "remote", opts: { allowShared?: boolean } = {}): Observable<Progression<unknown>> {
-        return this.cancellable(version, async ({ outer: subscriber, signal }) => {
+        return this.cancellable(version, async ({ outer: subscriber }) => {
             const link = await this.linked(version);
             if (keep === "remote") {
                 // Ask about shared folders before backing anything up, so declining changes nothing
@@ -970,17 +974,8 @@ export class InstanceSyncService {
             if (keep === "local") {
                 result = await forward(this.push(version, true), subscriber);
             } else {
-                const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-                const backupDir = path.join(this.backupRoot(link.instanceId), stamp);
-                // Back up what the pull can replace: the remote's replay folders too
-                const remote = await link.store.readManifest(link.instanceId).catch((): null => null);
-                const replays = remote ? InstanceSyncService.remoteReplays(remote) : "all";
-                for (const f of (await this.scan(link.root, link.state, replays)).filter(file => isContentPath(file.path))) {
-                    throwIfCancelled(signal);
-                    await copy(f.absPath, path.join(backupDir, ...f.path.split("/")));
-                }
-                await this.pruneLocalBackups(link.instanceId);
-                result = await forward(this.pull(version, { force: true, allowShared: opts.allowShared }), subscriber);
+                // The pull keeps its copy of everything it replaces or deletes on this PC (not the whole instance)
+                result = await forward(this.pull(version, { force: true, allowShared: opts.allowShared, keepLosingSide: true }), subscriber);
             }
             await link.store.archiveConflictCopies(link.instanceId);
             return result;

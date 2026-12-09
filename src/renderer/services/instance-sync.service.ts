@@ -25,6 +25,7 @@ const NOTIF = "notifications.instance-sync";
 
 /** Progress bar text per sync phase. */
 const PHASE_LABELS: Record<SyncPhaseProgress["phase"], string> = {
+    mods: "Checking mods…",
     maps: "Checking maps…",
     beatsaver: "Asking BeatSaver…",
     models: "Checking models…",
@@ -110,7 +111,8 @@ export class InstanceSyncService {
     public static progressLabel(extra: unknown): string | undefined {
         const p = extra as Partial<SyncPhaseProgress> | undefined;
         const name = p?.phase && PHASE_LABELS[p.phase];
-        if (!name || !p.total) { return undefined; }
+        if (!name) { return undefined; }
+        if (!p.total) { return name; } // count not known yet
         if (p.unit === "items") {
             return `${name} ${p.done ?? 0} / ${p.total}`;
         }
@@ -128,7 +130,7 @@ export class InstanceSyncService {
         this.progressBar.show(obs.pipe(map(p => {
             const phase = p?.extra as SyncPhaseProgress | undefined;
             const label = InstanceSyncService.progressLabel(phase);
-            return label ? { progression: Math.floor((phase.done / phase.total) * 100), label } : p;
+            return label ? { progression: phase.total ? Math.floor((phase.done / phase.total) * 100) : 0, label } : p;
         }), catchError(() => EMPTY)), undefined, cancelFor === undefined ? undefined : {
             onCancel: () => { lastValueFrom(this.ipc.sendV2("sync-cancel", cancelFor), { defaultValue: undefined }).catch((): void => undefined); },
         });
