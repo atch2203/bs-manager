@@ -200,15 +200,14 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
                 await ports.ensureReachable(needs);
             }
 
-            const steps = 3 + plan.deleteFiles.length + plan.deleteModelFiles.length + plan.deleteMapFolders.length
-                + plan.writeFiles.length + plan.downloadMaps.length + plan.downloadModels.length;
-            let current = 0;
             const bytesTotal = plan.writeFiles.reduce((sum, p) => sum + remote.files[p].size, 0);
             let bytesDone = 0;
-            const tick = () => {
+            /** Each phase has its own progress (mods installed, bytes downloaded, maps, models); also the cancel point. */
+            const report = (phase: SyncPhaseProgress["phase"], done: number, total: number, unit: SyncPhaseProgress["unit"] = "items") => {
                 throwIfCancelled(args.signal);
-                subscriber.next({ current: ++current, total: steps, extra: { phase: "download", done: bytesDone, total: bytesTotal, unit: "bytes" } satisfies SyncPhaseProgress });
+                subscriber.next({ current: done, total: Math.max(total, 1), extra: { phase, done, total, unit } satisfies SyncPhaseProgress });
             };
+            const tick = () => report("download", bytesDone, bytesTotal, "bytes");
 
             const backup = new PullBackup(root, args.backupDir);
             const missingUpstream: PullResult["missingUpstream"] = [];
@@ -217,15 +216,17 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
             throwIfCancelled(args.signal);
             try {
                 // 2. Mods first: uninstalling can delete files the remote ships as uploaded files, so files come after
+                const modChanges = plan.uninstallModIds.length + plan.installMods.length;
+                if (modChanges) {
+                    subscriber.next({ current: 0, total: modChanges, extra: { phase: "mod-installs", done: 0, total: modChanges, unit: "items" } satisfies SyncPhaseProgress });
+                }
                 if (plan.uninstallModIds.length) { await ports.uninstallMods(plan.uninstallModIds); }
-                tick();
                 if (plan.installMods.length) {
                     const failed = await ports.installMods(plan.installMods);
                     failed.forEach(m => missingUpstream.push({ kind: "mod", id: String(m.versionId), label: m.name ? `${m.name} ${m.version}` : String(m.versionId) }));
                 }
-                tick();
-                if (plan.uninstallModIds.length || plan.installMods.length) { await ports.runIpa(); }
-                tick();
+                if (modChanges) { await ports.runIpa(); }
+                report("mod-installs", modChanges, modChanges);
 
                 // 3. Local file changes (fully reversible)
                 for (const p of [...plan.deleteFiles, ...plan.deleteModelFiles, ...plan.deleteMapFolders.map(f => `${CUSTOM_LEVELS}/${f}`)]) {
@@ -241,6 +242,8 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
                 }
 
                 // 4. Re-downloadable content
+                let mapsDone = 0;
+                if (plan.downloadMaps.length) { report("map-downloads", 0, plan.downloadMaps.length); }
                 for (const map of plan.downloadMaps) {
                     await backup.track(`${CUSTOM_LEVELS}/${map.folder}`);
                     const written = await ports.downloadMap(map);
@@ -249,12 +252,14 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
                     } else {
                         missingUpstream.push({ kind: "map", id: map.hash, label: map.folder });
                     }
-                    tick();
+                    report("map-downloads", ++mapsDone, plan.downloadMaps.length);
                 }
+                let modelsDone = 0;
+                if (plan.downloadModels.length) { report("model-downloads", 0, plan.downloadModels.length); }
                 for (const model of plan.downloadModels) {
                     await backup.track(model.file);
                     if (!(await ports.downloadModel(model))) { missingUpstream.push({ kind: "model", id: model.hash, label: model.file }); }
-                    tick();
+                    report("model-downloads", ++modelsDone, plan.downloadModels.length);
                 }
             } catch (e) {
                 await backup.restore();
@@ -268,7 +273,7 @@ export function runPull(args: PullArgs): Observable<Progression<PullResult>> {
             } else {
                 await backup.discard();
             }
-            subscriber.next({ current: steps, total: steps, data: { manifest: remote, missingUpstream }, extra: { phase: "download", done: bytesDone, total: bytesTotal, unit: "bytes" } satisfies SyncPhaseProgress });
+            subscriber.next({ current: 1, total: 1, data: { manifest: remote, missingUpstream }, extra: { phase: "download", done: bytesDone, total: bytesTotal, unit: "bytes" } satisfies SyncPhaseProgress });
             subscriber.complete();
         })().catch(e => subscriber.error(e));
     });

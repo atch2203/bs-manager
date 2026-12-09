@@ -264,6 +264,19 @@ describe("runPull", () => {
 
         expect(events.filter(e => e.extra?.phase === "download").at(-1).extra).toEqual({ phase: "download", done: 8, total: 8, unit: "bytes" });
     });
+
+    it("reports maps downloaded one by one", async () => {
+        ports.downloadMap.mockImplementation(async map => `Beat Saber_Data/CustomLevels/${map.folder}`);
+        const events: { extra?: { phase: string; done: number; total: number } }[] = [];
+
+        await new Promise<void>((resolve, reject) => {
+            runPull({ store, root: instanceRoot, remote: remoteManifest({ maps: [{ hash: "a", folder: "A" }, { hash: "b", folder: "B" }, { hash: "c", folder: "C" }] }), local: { mods: [], maps: [], models: [], files: {} }, ports, backupDir })
+                .subscribe({ next: e => events.push(e as typeof events[number]), error: reject, complete: resolve });
+        });
+
+        const maps = events.filter(e => e.extra?.phase === "map-downloads").map(e => [e.extra.done, e.extra.total]);
+        expect(maps).toEqual([[0, 3], [1, 3], [2, 3], [3, 3]]);
+    });
 });
 
 describe("PullBackup", () => {

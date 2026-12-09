@@ -33,6 +33,9 @@ const PHASE_LABELS: Record<SyncPhaseProgress["phase"], string> = {
     upload: "Uploading…",
     download: "Downloading…",
     zip: "Writing zip…",
+    "mod-installs": "Installing mods…",
+    "map-downloads": "Downloading maps…",
+    "model-downloads": "Downloading models…",
 };
 
 export class InstanceSyncService {

@@ -677,5 +677,6 @@ describe("renderer InstanceSyncService", () => {
         expect(InstanceSyncService.progressLabel({ phase: "maps", done: 1200, total: 4062, unit: "items" })).toBe("Checking maps… 1200 / 4062");
         expect(InstanceSyncService.progressLabel({ phase: "hash", done: 3e6, total: 9e6, unit: "bytes" })).toBe("Hashing files… 3.00 MB / 9.00 MB");
         expect(InstanceSyncService.progressLabel({ phase: "zip", done: 0.8e9, total: 1.2e9, unit: "bytes" })).toBe("Writing zip… 0.80 GB / 1.20 GB");
+        expect(InstanceSyncService.progressLabel({ phase: "map-downloads", done: 120, total: 3990, unit: "items" })).toBe("Downloading maps… 120 / 3990");
     });
 });

@@ -95,7 +95,7 @@ export type SyncInfo =
 
 /** Progress of one phase of a sync operation (sent as Progression.extra). */
 export interface SyncPhaseProgress {
-    phase: "maps" | "beatsaver" | "models" | "hash" | "remote" | "upload" | "download" | "zip";
+    phase: "maps" | "beatsaver" | "models" | "hash" | "remote" | "upload" | "download" | "zip" | "mod-installs" | "map-downloads" | "model-downloads";
     done: number;
     total: number;
     unit: "bytes" | "items";
