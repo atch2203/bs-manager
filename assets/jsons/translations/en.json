@@ -574,7 +574,7 @@
                 "msg": "Install the Beat Saber version this instance uses, then try again."
             },
             "missing-upstream": {
-                "title": "Some items are no longer available",
+                "title": "Some items could not be downloaded",
                 "msg": "A few maps or models could not be downloaded from BeatSaver/ModelSaber. Everything else was synced."
             },
             "error": {

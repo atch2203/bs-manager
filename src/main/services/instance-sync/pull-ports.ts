@@ -1,4 +1,5 @@
 import path from "path";
+import log from "electron-log";
 import { lastValueFrom, Observable } from "rxjs";
 import { BSVersion } from "shared/bs-version.interface";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
@@ -28,11 +29,34 @@ export interface PullPortServices {
     beatSaver: { getMapDetailsFromHashs(hashes: string[]): Promise<BsvMapDetail[]> };
     maps: { downloadMap(map: BsvMapDetail, version?: BSVersion): Promise<{ path?: string } | null> };
     modelSaber: { getModelByHash(hash: string): Promise<MSModel | null> };
+    /** Waits between download attempts of one map/model (default 1 s, 3 s, 10 s). */
+    retryDelaysMs?: number[];
     models: { downloadModel(model: MSModel, version: BSVersion): Promise<unknown> | Observable<unknown> };
 }
 
 function settle(result: Promise<unknown> | Observable<unknown>): Promise<unknown> {
     return result instanceof Observable ? lastValueFrom(result, { defaultValue: undefined }) : result;
+}
+
+const DOWNLOAD_RETRY_DELAYS_MS = [1_000, 3_000, 10_000];
+
+/**
+ * Run one download, retrying on failure (CDNs occasionally serve a broken file). Still failing: null, so one item
+ * does not cancel a whole pull: it is reported as not downloaded, stays in the manifest and is retried next pull.
+ */
+async function withRetries<T>(label: string, delaysMs: number[], download: () => Promise<T>): Promise<T | null> {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await download();
+        } catch (e) {
+            if (attempt >= delaysMs.length) {
+                log.warn("Sync: giving up downloading", label, e);
+                return null;
+            }
+            log.warn("Sync: download failed, retrying", label, e);
+            await new Promise(resolve => { setTimeout(resolve, delaysMs[attempt]); });
+        }
+    }
 }
 
 function unreachable(service: string, cause?: unknown): CustomError {
@@ -80,8 +104,14 @@ export function createPullPorts(version: BSVersion, svc: PullPortServices): Pull
             if (!exact.length) {
                 return null; // that exact version is no longer published
             }
-            const local = await svc.maps.downloadMap({ ...detail, versions: exact }, version);
-            return local?.path ? toManifestPath(path.relative(svc.root, local.path)) : `Beat Saber_Data/CustomLevels/${map.folder}`;
+            const local = await withRetries(`map ${map.folder}`, svc.retryDelaysMs ?? DOWNLOAD_RETRY_DELAYS_MS, async () => {
+                // null (not an error) when nothing was written, as before
+                return (await svc.maps.downloadMap({ ...detail, versions: exact }, version)) ?? {};
+            });
+            if (!local) {
+                return null;
+            }
+            return local.path ? toManifestPath(path.relative(svc.root, local.path)) : `Beat Saber_Data/CustomLevels/${map.folder}`;
         },
 
         downloadModel: async model => {
@@ -89,8 +119,11 @@ export function createPullPorts(version: BSVersion, svc: PullPortServices): Pull
             if (!msModel) {
                 return false;
             }
-            await settle(svc.models.downloadModel(msModel, version));
-            return true;
+            const done = await withRetries(`model ${model.file}`, svc.retryDelaysMs ?? DOWNLOAD_RETRY_DELAYS_MS, async () => {
+                await settle(svc.models.downloadModel(msModel, version));
+                return true;
+            });
+            return done === true;
         },
     };
 }

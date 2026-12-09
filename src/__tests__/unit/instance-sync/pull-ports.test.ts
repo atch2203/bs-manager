@@ -1,5 +1,6 @@
 import path from "path";
 import { createPullPorts, PullPortServices } from "main/services/instance-sync/pull-ports";
+import { MSModelType } from "shared/models/models/model-saber.model";
 import { BSVersion } from "shared/bs-version.interface";
 
 jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
@@ -69,6 +70,35 @@ describe("createPullPorts", () => {
 
         expect(svc.maps.downloadMap).toHaveBeenCalledWith({ ...detail, versions: [{ hash: "wanted" }] }, version);
         expect(written).toBe("Beat Saber_Data/CustomLevels/abc (Song - Mapper)");
+    });
+
+    it("retries a broken map download, then succeeds", async () => {
+        const svc = services({ retryDelaysMs: [0, 0, 0] });
+        (svc.beatSaver.getMapDetailsFromHashs as jest.Mock).mockResolvedValue([{ id: "abc", versions: [{ hash: "h" }] }]);
+        (svc.maps.downloadMap as jest.Mock)
+            .mockRejectedValueOnce(new Error("End of central directory record signature not found."))
+            .mockResolvedValueOnce({ path: path.join(ROOT, "Beat Saber_Data", "CustomLevels", "abc") });
+
+        expect(await createPullPorts(version, svc).downloadMap({ hash: "h", folder: "abc" })).toBe("Beat Saber_Data/CustomLevels/abc");
+        expect(svc.maps.downloadMap).toHaveBeenCalledTimes(2);
+    });
+
+    it("reports a map that keeps failing to download as missing instead of failing the pull", async () => {
+        const svc = services({ retryDelaysMs: [0, 0] });
+        (svc.beatSaver.getMapDetailsFromHashs as jest.Mock).mockResolvedValue([{ id: "abc", versions: [{ hash: "h" }] }]);
+        (svc.maps.downloadMap as jest.Mock).mockRejectedValue(new Error("truncated"));
+
+        expect(await createPullPorts(version, svc).downloadMap({ hash: "h", folder: "abc" })).toBeNull();
+        expect(svc.maps.downloadMap).toHaveBeenCalledTimes(3);
+    });
+
+    it("reports a model that keeps failing to download as missing", async () => {
+        const svc = services({ retryDelaysMs: [0] });
+        (svc.modelSaber.getModelByHash as jest.Mock).mockResolvedValue({ id: 1 });
+        (svc.models.downloadModel as jest.Mock).mockRejectedValue(new Error("broken"));
+
+        expect(await createPullPorts(version, svc).downloadModel({ type: MSModelType.Saber, hash: "m", file: "CustomSabers/a.saber" })).toBe(false);
+        expect(svc.models.downloadModel).toHaveBeenCalledTimes(2);
     });
 
     it("treats a map whose exact version is gone as missing (I12)", async () => {
