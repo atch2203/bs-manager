@@ -163,4 +163,9 @@ test("syncs a version to a sync folder and reports it in sync", async () => {
     const index = JSON.parse(fs.readFileSync(path.join(syncFolder, "instances.json"), "utf8"));
     const [entry] = Object.values(index) as { instanceId: string }[];
     expect(fs.existsSync(path.join(syncFolder, entry.instanceId, "files", "UserData", "cfg.json"))).toBe(true);
+
+    // Settings open from saved state, then fill in the status and replay folders
+    await versionMenu(page, "Sync settings…");
+    await expect(page.locator("p", { hasText: "Status:" }).getByText("In sync")).toBeVisible();
+    await expect(page.getByText("UserData/BeatLeader/Replays/")).toBeVisible();
 });

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { mkdtemp } from "fs/promises";
 import os from "os";
 import { createSyncZip, extractSyncZip } from "./sync-zip";
+import { LookupCache } from "./lookup-cache";
 import { app, shell } from "electron";
 import { OAuth2Client } from "google-auth-library";
 import { BSVersion } from "shared/bs-version.interface";
@@ -14,6 +15,8 @@ import { LocalMapsManagerService } from "../additional-content/maps/local-maps-m
 import { LocalModelsManagerService } from "../additional-content/local-models-manager.service";
 import { BeatSaverService } from "../thrid-party/beat-saver/beat-saver.service";
 import { ModelSaberService } from "../thrid-party/model-saber/model-saber.service";
+import { ModelSaberApiService } from "../thrid-party/model-saber/model-saber-api.service";
+import { MSGetQueryFilterType, MSModelPlatform } from "shared/models/models/model-saber.model";
 import { createFetchableResolvers } from "./fetchable-resolvers";
 import { lookupBeatSaverHashes } from "./beatsaver-lookup";
 import { BeatSaverApiService } from "../thrid-party/beat-saver/beat-saver-api.service";
@@ -117,6 +120,7 @@ function createDefaultDeps(): InstanceSyncDeps {
     const beatSaverApi = BeatSaverApiService.getInstance();
     const modelSaber = ModelSaberService.getInstance();
 
+    const lookupCache = new LookupCache(path.join(app.getPath("userData"), "instance-sync", "lookup-cache.json"));
     const remoteHashCache = createRemoteHashCache(path.join(app.getPath("userData"), "instance-sync", "remote-hash-cache.json"));
     const request = RequestService.getInstance();
     const beatModsApi = BeatModsApiService.getInstance();
@@ -155,8 +159,12 @@ function createDefaultDeps(): InstanceSyncDeps {
                 findOnBeatSaver: (hashes, opts) => lookupBeatSaverHashes(hashes, batch => beatSaverApi.getMapsDetailsByHashs(batch), opts),
             },
             models: {
-                existsOnModelSaber: async md5 => !!(await modelSaber.getModelByHash(md5)),
+                // The API directly: a network error must reject (not read as "unknown", which would be cached)
+                existsOnModelSaber: async md5 => Object.keys(await ModelSaberApiService.getInstance().searchModel({
+                    start: 0, end: 1, platform: MSModelPlatform.PC, filter: [{ type: MSGetQueryFilterType.Hash, value: md5 }],
+                }) ?? {}).length > 0,
             },
+            cache: lookupCache,
         }),
         createPorts,
         zip: { create: createSyncZip, extract: extractSyncZip },

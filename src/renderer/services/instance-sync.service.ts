@@ -444,12 +444,12 @@ export class InstanceSyncService {
 
     public async openSettings(version: BSVersion): Promise<void> {
         try {
-            const info = await this.getSyncInfo(version);
+            // Opens at once: the status and replay folders (each a scan of the instance) load inside the window
+            const info = await lastValueFrom(this.ipc.sendV2("sync-get-settings", version));
             if (!info.linked) {
                 return;
             }
-            const replayFolders = (await lastValueFrom(this.ipc.sendV2("sync-list-replay-folders", version)).catch((): ReplayFolder[] => [])) ?? [];
-            const res = await this.modals.openModal(SyncSettingsModal, { data: { ...info, replayFolders } });
+            const res = await this.modals.openModal(SyncSettingsModal, { data: { ...info, version } });
             if (res.exitCode !== ModalExitCode.COMPLETED || !res.data) {
                 return;
             }
@@ -495,7 +495,7 @@ export class InstanceSyncService {
         const replayFolders = await this.listReplayFolders(version);
         let keepReplays: string[] = [];
         if (replayFolders.length) {
-            const info = await this.getSyncInfo(version).catch((): null => null);
+            const info = await lastValueFrom(this.ipc.sendV2("sync-get-settings", version)).catch((): null => null);
             const preset = info?.linked ? info.keepReplays ?? [] : [];
             const res = await this.modals.openModal(ExportZipModal, { data: { replayFolders, keepReplays: preset.filter(f => replayFolders.some(r => r.path === f)) } });
             if (res.exitCode !== ModalExitCode.COMPLETED) {
@@ -574,6 +574,15 @@ export class InstanceSyncService {
     /** True when this version folder is linked to a sync instance on this PC (even if its status cannot be read). */
     public async isLinked(version: BSVersion): Promise<boolean> {
         return (await lastValueFrom(this.ipc.sendV2("sync-get-launch-mode", version)).catch((): null => null)) !== null;
+    }
+
+    /** Status, or the error code that prevented it (e.g. the sync folder is missing). */
+    public async statusOrError(version: BSVersion): Promise<{ status: SyncStatus | null; errorCode?: string }> {
+        try {
+            return { status: await lastValueFrom(this.ipc.sendV2("sync-get-status", version)) };
+        } catch (e) {
+            return { status: null, errorCode: (e as CustomError)?.code ?? "unknown" };
+        }
     }
 
     public getStatus(version: BSVersion): Promise<SyncStatus | null> {

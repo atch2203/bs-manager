@@ -192,6 +192,8 @@ export interface IpcChannelMapping {
     "sync-describe-conflict": { request: BSVersion, response: Progression<ConflictReport> };
     "sync-unlink": { request: BSVersion, response: void };
     "sync-get-info": { request: BSVersion, response: SyncInfo };
+    /** Like sync-get-info without the (slow) status. */
+    "sync-get-settings": { request: BSVersion, response: SyncInfo };
     "sync-set-store-target": { request: { version: BSVersion; storeTarget: string }, response: void };
     "sync-set-extra-excludes": { request: { version: BSVersion; excludes: string[] }, response: void };
     "sync-list-replay-folders": { request: BSVersion, response: ReplayFolder[] };

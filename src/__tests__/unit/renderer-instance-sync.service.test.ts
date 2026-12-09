@@ -330,20 +330,20 @@ describe("renderer InstanceSyncService", () => {
     describe("settings", () => {
         it("changes the sync folder and launch mode from the settings window", async () => {
             const info = { linked: true, status: "in-sync", storeTarget: "/old", launchMode: "ask", lastSyncedAt: "2026-12-06T10:00:00.000Z", name: "T" };
-            const sendV2 = jest.fn((channel: string) => (channel === "sync-get-info" ? of(info) : of(undefined)));
+            const sendV2 = jest.fn((channel: string) => (channel === "sync-get-settings" ? of(info) : of(undefined)));
             const { service, modals } = createService(sendV2);
             modals.openModal.mockResolvedValue({ exitCode: 0, data: { mode: "auto", storeTarget: "/new" } });
 
             await service.openSettings(version);
 
-            expect(modals.openModal).toHaveBeenCalledWith("SyncSettingsModal", { data: { ...info, replayFolders: [] } });
+            expect(modals.openModal).toHaveBeenCalledWith("SyncSettingsModal", { data: { ...info, version } });
             expect(sendV2).toHaveBeenCalledWith("sync-set-store-target", { version, storeTarget: "/new" });
             expect(sendV2).toHaveBeenCalledWith("sync-set-launch-mode", { version, mode: "auto" });
         });
 
         it("keeps the folder when it was not changed", async () => {
             const info = { linked: true, status: "in-sync", storeTarget: "/old", launchMode: "ask", extraExcludes: [] as string[] };
-            const sendV2 = jest.fn((channel: string) => (channel === "sync-get-info" ? of(info) : of(undefined)));
+            const sendV2 = jest.fn((channel: string) => (channel === "sync-get-settings" ? of(info) : of(undefined)));
             const { service, modals } = createService(sendV2);
             modals.openModal.mockResolvedValue({ exitCode: 0, data: { mode: "off", storeTarget: "/old", extraExcludes: [] } });
 
@@ -356,7 +356,7 @@ describe("renderer InstanceSyncService", () => {
 
     it("saves changed excluded paths from the settings window", async () => {
         const info = { linked: true, status: "in-sync", storeTarget: "/s", launchMode: "ask", extraExcludes: ["UserData/Old/"] };
-        const sendV2 = jest.fn((channel: string) => (channel === "sync-get-info" ? of(info) : of(undefined)));
+        const sendV2 = jest.fn((channel: string) => (channel === "sync-get-settings" ? of(info) : of(undefined)));
         const { service, modals } = createService(sendV2);
         modals.openModal.mockResolvedValue({ exitCode: 0, data: { mode: "ask", storeTarget: "/s", extraExcludes: ["UserData/Big/"] } });
 
@@ -369,7 +369,7 @@ describe("renderer InstanceSyncService", () => {
         const info = { linked: true, status: "in-sync", storeTarget: "/s", launchMode: "ask", extraExcludes: [] as string[], keepReplays: [] as string[] };
         const folders = [{ path: "UserData/BeatLeader/Replays/", files: 3, bytes: 3e6 }];
         const sendV2 = jest.fn((channel: string) => {
-            if (channel === "sync-get-info") { return of(info); }
+            if (channel === "sync-get-settings") { return of(info); }
             if (channel === "sync-list-replay-folders") { return of(folders); }
             return of(undefined);
         });
@@ -378,7 +378,8 @@ describe("renderer InstanceSyncService", () => {
 
         await service.openSettings(version);
 
-        expect(modals.openModal).toHaveBeenCalledWith("SyncSettingsModal", { data: { ...info, replayFolders: folders } });
+        // The window lists the replay folders itself, after opening
+        expect(modals.openModal).toHaveBeenCalledWith("SyncSettingsModal", { data: { ...info, version } });
         expect(sendV2).toHaveBeenCalledWith("sync-set-keep-replays", { version, folders: ["UserData/BeatLeader/Replays/"] });
     });
 
@@ -408,7 +409,7 @@ describe("renderer InstanceSyncService", () => {
             const info = { linked: true, status: "in-sync", storeTarget: "/s", launchMode: "ask", extraExcludes: [] as string[], keepReplays: ["UserData/BeatLeader/Replays/"] };
             const sendV2 = jest.fn((channel: string) => {
                 if (channel === "sync-list-replay-folders") { return of(folders); }
-                if (channel === "sync-get-info") { return of(info); }
+                if (channel === "sync-get-settings") { return of(info); }
                 if (channel === "save-file") { return of("/out/T.zip"); }
                 return of({ current: 1, total: 1, data: "/out/T.zip" });
             });
@@ -592,7 +593,7 @@ describe("renderer InstanceSyncService", () => {
         it("moves the instance when settings ask to move it", async () => {
             const info = { linked: true, status: "in-sync", storeTarget: "/old", launchMode: "ask", extraExcludes: [] as string[] };
             const sendV2 = jest.fn((channel: string) => {
-                if (channel === "sync-get-info") { return of(info); }
+                if (channel === "sync-get-settings") { return of(info); }
                 if (channel === "sync-move-to-target") { return of({ current: 1, total: 1, data: {} }); }
                 return of(undefined);
             });

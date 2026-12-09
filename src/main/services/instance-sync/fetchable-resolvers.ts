@@ -8,6 +8,7 @@ import { throwIfCancelled } from "./sync-errors";
 import { ScannedFile } from "./instance-scanner";
 import { ManifestMap, ManifestMod, ManifestModel, SyncProgressReporter } from "./sync-manifest.model";
 import { toManifestPath } from "./sync-scope";
+import { LookupCache } from "./lookup-cache";
 
 const CUSTOM_LEVELS_PREFIX = "Beat Saber_Data/CustomLevels/";
 
@@ -26,14 +27,24 @@ export interface ResolverDeps {
         existsOnModelSaber(md5: string): Promise<boolean>;
     };
     md5?(absPath: string): Promise<string>;
+    /** Remembers file md5s, map hashes and BeatSaver/ModelSaber answers between syncs. */
+    cache?: LookupCache;
+}
+
+/** Changes when any file of a map folder is added, removed or modified. */
+function folderFingerprint(files: ScannedFile[]): string {
+    return files.map(f => `${f.path}:${f.size}:${Math.trunc(f.mtimeMs)}`).sort().join("|");
 }
 
 export function createFetchableResolvers(root: string, deps: ResolverDeps, defaultReport?: SyncProgressReporter): FetchableResolvers {
-    const md5 = deps.md5 ?? ((absPath: string) => hashFile(absPath, "md5"));
+    const md5Of = deps.md5 ?? ((absPath: string) => hashFile(absPath, "md5"));
+    const { cache } = deps;
+    const md5 = (f: ScannedFile): Promise<string> => (cache ? cache.md5(f.absPath, f.size, f.mtimeMs, () => md5Of(f.absPath)) : md5Of(f.absPath));
     const reporter = (ctx?: ClassifyContext): SyncProgressReporter => ctx?.report ?? defaultReport ?? (() => undefined);
 
     const matchMods = async (files: ScannedFile[], ctx?: ClassifyContext): Promise<{ mods: ManifestMod[]; claimedPaths: Set<string> }> => {
         const report = reporter(ctx);
+        await cache?.load();
         // Listing installed mods reads every plugin's manifest: no count is known yet
         report("mods", 0, 0, "items");
         const installed = await deps.mods.getInstalledMods().catch((): BbmModVersion[] => []);
@@ -55,7 +66,7 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps, defau
                 const { path: filePath, hash } = contentHash;
                 const normalizedPath = toManifestPath(filePath);
                 const file = filesByPath.get(normalizedPath);
-                if(claimedPaths.has(normalizedPath) || file === undefined || await md5(file.absPath) !== hash){
+                if(claimedPaths.has(normalizedPath) || file === undefined || await md5(file) !== hash){
                     integrityPassed = false;
                     break;
                 }
@@ -74,6 +85,7 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps, defau
         }
 
         report("mods", installed.length, installed.length, "items");
+        await cache?.save();
         return { mods, claimedPaths };
     };
 
@@ -89,21 +101,36 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps, defau
             filesByFolder.set(folder, [...(filesByFolder.get(folder) ?? []), f]);
         }
 
+        await cache?.load();
         const hashes = new Map<string, string>();
         const folders = [...filesByFolder.keys()];
         report("maps", 0, folders.length, "items");
         for (const [index, folder] of folders.entries()) {
             throwIfCancelled(ctx?.signal);
             if (index % 25 === 0) { report("maps", index, folders.length, "items"); }
-            const hash = await deps.maps.hashForFolder(path.join(root, CUSTOM_LEVELS_PREFIX, folder)).catch((): string => null);
+            const absFolder = path.join(root, CUSTOM_LEVELS_PREFIX, folder);
+            const compute = () => deps.maps.hashForFolder(absFolder).catch((): string => null);
+            const hash = cache ? await cache.mapHash(absFolder, folderFingerprint(filesByFolder.get(folder)), compute) : await compute();
             if (hash) { hashes.set(folder, hash.toLowerCase()); }
         }
         report("maps", folders.length, folders.length, "items");
 
-        // A failed lookup must not look like "unknown map": that would upload every map
-        const known = hashes.size
-            ? await deps.maps.findOnBeatSaver([...hashes.values()], { onProgress: (d, t) => report("beatsaver", d, t, "items"), signal: ctx?.signal })
-            : new Set<string>();
+        // Only hashes without a recent answer are asked about. A failed lookup throws (it must not look like
+        // "unknown map": that would upload every map), so only real answers are cached.
+        const known = new Set<string>();
+        const unanswered: string[] = [];
+        for (const hash of new Set(hashes.values())) {
+            const cached = cache?.answer("beatsaver", hash);
+            if (cached === undefined) { unanswered.push(hash); } else if (cached) { known.add(hash); }
+        }
+        if (unanswered.length) {
+            const found = await deps.maps.findOnBeatSaver(unanswered, { onProgress: (d, t) => report("beatsaver", d, t, "items"), signal: ctx?.signal });
+            for (const hash of unanswered) {
+                cache?.setAnswer("beatsaver", hash, found.has(hash));
+                if (found.has(hash)) { known.add(hash); }
+            }
+        }
+        await cache?.save();
 
         const maps: ManifestMap[] = [];
         const claimedPaths = new Set<string>();
@@ -133,14 +160,22 @@ export function createFetchableResolvers(root: string, deps: ResolverDeps, defau
             throwIfCancelled(ctx?.signal);
             report("models", index, candidates.length, "items");
 
-            const hash = await md5(f.absPath);
-            const exists = await deps.models.existsOnModelSaber(hash).catch(() => false);
+            const hash = await md5(f);
+            let exists = cache?.answer("modelsaber", hash);
+            if (exists === undefined) {
+                // An error is not an answer: not cached, and the model is uploaded this time
+                exists = await deps.models.existsOnModelSaber(hash).then(answer => {
+                    cache?.setAnswer("modelsaber", hash, answer);
+                    return answer;
+                }, () => false);
+            }
             if (!exists) { continue; }
 
             models.push({ type, hash, file: f.path });
             claimedPaths.add(f.path);
         }
         if (candidates.length) { report("models", candidates.length, candidates.length, "items"); }
+        await cache?.save();
         return { models, claimedPaths };
     };
 

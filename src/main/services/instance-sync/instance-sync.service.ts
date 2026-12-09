@@ -705,7 +705,8 @@ export class InstanceSyncService {
     }
 
     /** Everything the version page shows about sync; never throws for an unreachable sync folder. */
-    public async getSyncInfo(version: BSVersion): Promise<SyncInfo> {
+    /** `withStatus: false` skips the status (a scan of the instance plus a remote read): for windows that load it later. */
+    public async getSyncInfo(version: BSVersion, opts: { withStatus?: boolean } = {}): Promise<SyncInfo> {
         const instanceId = (await this.deps.versions.getAllVersionMetadata(version))?.syncInstanceId;
         const state = instanceId ? this.deps.state.get(instanceId) : null;
         if (!state) {
@@ -721,6 +722,9 @@ export class InstanceSyncService {
             extraExcludes: state.extraExcludes ?? [],
             keepReplays: state.keepReplays ?? [],
         };
+        if (opts.withStatus === false) {
+            return info;
+        }
         try {
             info.status = await this.getStatus(version);
         } catch (e) {

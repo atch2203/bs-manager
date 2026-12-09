@@ -1017,6 +1017,7 @@
                     "replays": "Replays to sync",
                     "replays-help": "Replays are large and several leaderboard mods save each play. Unticked folders stay on this PC only. This choice applies to every PC.",
                     "replays-none": "No replay folders found.",
+                    "checking": "Checking…",
                     "replays-files": "{count} replays, {size}",
                     "status": {
                         "in-sync": "In sync",

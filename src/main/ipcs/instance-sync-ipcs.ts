@@ -61,6 +61,10 @@ ipc.on("sync-get-info", (version, reply) => {
     reply(from(getInstanceSyncService().getSyncInfo(version)));
 });
 
+ipc.on("sync-get-settings", (version, reply) => {
+    reply(from(getInstanceSyncService().getSyncInfo(version, { withStatus: false })));
+});
+
 ipc.on("sync-set-store-target", (args, reply) => {
     reply(from(getInstanceSyncService().setStoreTarget(args.version, args.storeTarget)));
 });

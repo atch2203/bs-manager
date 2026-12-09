@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { LaunchSyncMode, SyncInfo } from "main/services/instance-sync/sync-manifest.model";
+import type { LaunchSyncMode, SyncInfo, SyncStatus } from "main/services/instance-sync/sync-manifest.model";
+import { BSVersion } from "shared/bs-version.interface";
 import type { ReplayFolder } from "main/services/instance-sync/instance-scanner";
 import { DEFAULT_SYNC_EXCLUDES } from "main/services/instance-sync/sync-scope";
 import { BsmButton } from "renderer/components/shared/bsm-button.component";
@@ -21,7 +22,7 @@ export interface SyncSettingsResult {
     move?: boolean;
 }
 
-type LinkedInfo = Extract<SyncInfo, { linked: true }> & { replayFolders: ReplayFolder[] };
+type LinkedInfo = Extract<SyncInfo, { linked: true }> & { version: BSVersion };
 
 export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> = ({ resolver, options: { data } }) => {
     const t = useTranslation();
@@ -45,9 +46,20 @@ export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> =
         }
     };
 
-    const statusText = data.status
-        ? t(`modals.instance-sync.settings.status.${data.status}`)
-        : t(`notifications.instance-sync.${data.errorCode ?? "error"}.title`);
+    // Both need a scan of the instance: the window opens first and fills them in
+    const [status, setStatus] = useState<{ status: SyncStatus | null; errorCode?: string } | null>(null);
+    const [replayFolders, setReplayFolders] = useState<ReplayFolder[] | null>(null);
+    useEffect(() => {
+        instanceSync.statusOrError(data.version).then(setStatus);
+        instanceSync.listReplayFolders(data.version).then(setReplayFolders);
+    }, []);
+
+    let statusText = t("modals.instance-sync.settings.checking");
+    if (status?.status) {
+        statusText = t(`modals.instance-sync.settings.status.${status.status}`);
+    } else if (status) {
+        statusText = t(`notifications.instance-sync.${status.errorCode ?? "error"}.title`);
+    }
 
     return (
         <div className="w-[28rem] max-w-full text-gray-800 dark:text-gray-200">
@@ -97,7 +109,9 @@ export const SyncSettingsModal: ModalComponent<SyncSettingsResult, LinkedInfo> =
 
             <p className="mt-3 font-bold">{t("modals.instance-sync.settings.replays")}</p>
             <p className="text-sm opacity-70">{t("modals.instance-sync.settings.replays-help")}</p>
-            <ReplayFolderChecklist folders={data.replayFolders} kept={keepReplays} onChange={setKeepReplays} idPrefix="settings-replays" />
+            {replayFolders
+                ? <ReplayFolderChecklist folders={replayFolders} kept={keepReplays} onChange={setKeepReplays} idPrefix="settings-replays" />
+                : <p className="text-sm opacity-70 mt-1">{t("modals.instance-sync.settings.checking")}</p>}
 
             <div className="grid grid-flow-col grid-cols-2 gap-4 mt-4">
                 <BsmButton typeColor="cancel" className="rounded-md text-center transition-all" withBar={false} text="misc.cancel" onClick={() => resolver({ exitCode: ModalExitCode.CANCELED })} />
